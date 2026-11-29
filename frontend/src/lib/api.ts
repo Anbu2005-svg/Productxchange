@@ -1,6 +1,7 @@
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
 
 const TOKEN_KEY = "px_session";
+const AUTH_TOKEN_KEY = "px_auth_token";
 const TOKEN_EXPIRY_DAYS = 7;
 
 function setCookie(name: string, value: string, days: number) {
@@ -24,14 +25,25 @@ export function getToken(): string | null {
   return getCookie(TOKEN_KEY);
 }
 
-export function setToken() {
+export function setToken(accessToken?: string) {
   if (typeof window === "undefined") return;
   setCookie(TOKEN_KEY, "1", TOKEN_EXPIRY_DAYS);
   deleteCookie("px_token");
-  // Clear any legacy localStorage token to prevent XSS exfiltration
   try {
     localStorage.removeItem(TOKEN_KEY);
+    if (accessToken) {
+      localStorage.setItem(AUTH_TOKEN_KEY, accessToken);
+    }
   } catch {}
+}
+
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
 }
 
 export function removeToken() {
@@ -40,6 +52,7 @@ export function removeToken() {
   deleteCookie("px_token");
   try {
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(AUTH_TOKEN_KEY);
   } catch {}
 }
 
@@ -106,8 +119,10 @@ export function getCategoryFallbackImage(category?: string | null): string {
 export async function api(path: string, options: RequestInit = {}) {
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
 
+  const authToken = getAuthToken();
   const headers: Record<string, string> = {
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
+    ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
     ...(options.headers as Record<string, string> | undefined),
   };
 

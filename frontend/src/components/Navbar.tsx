@@ -87,15 +87,38 @@ export default function Navbar() {
       return;
     }
 
-    api("/auth/me")
-      .then((u) => {
-        setUser(u);
-        api("/chat/unread-count")
-          .then((res) => setUnreadChatCount(res.unread_count || 0))
-          .catch(() => {});
-      })
-      .catch(() => setUser(null))
-      .finally(() => setLoading(false));
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const loadMe = (attempt: number) => {
+      api("/auth/me")
+        .then((u) => {
+          if (cancelled) return;
+          setUser(u);
+          setLoading(false);
+          api("/chat/unread-count")
+            .then((res) => {
+              if (!cancelled) setUnreadChatCount(res.unread_count || 0);
+            })
+            .catch(() => {});
+        })
+        .catch(() => {
+          if (cancelled) return;
+          // Retry once if Render backend is waking up from cold start
+          if (attempt === 0 && getToken()) {
+            retryTimer = setTimeout(() => loadMe(1), 3000);
+            return;
+          }
+          setUser(null);
+          setLoading(false);
+        });
+    };
+
+    loadMe(0);
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, [pathname]);
 
   useEffect(() => {

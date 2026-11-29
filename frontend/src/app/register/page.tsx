@@ -70,7 +70,7 @@ export default function RegisterPage() {
     payload: { email: string; password: string; full_name: string; college?: string | null },
     accessToken: string
   ) {
-    await api("/auth/register", {
+    const res = await api("/auth/register", {
       method: "POST",
       body: JSON.stringify({
         email: payload.email,
@@ -83,7 +83,7 @@ export default function RegisterPage() {
     try {
       sessionStorage.removeItem(PENDING_SIGNUP_KEY);
     } catch {}
-    setToken();
+    setToken(res?.access_token);
     showToast("Account created successfully", "success");
 
     navigator.geolocation?.getCurrentPosition(

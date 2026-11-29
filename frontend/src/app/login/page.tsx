@@ -58,8 +58,8 @@ function LoginForm() {
           method: "POST",
           body: JSON.stringify({ supabase_access_token: accessToken }),
         })
-          .then(() => {
-            setToken();
+          .then((res) => {
+            setToken(res?.access_token);
             showToast("Signed in with Google", "success");
             const redirect = getSafeRedirectUrl(searchParams.get("redirect"));
             window.location.replace(redirect);
@@ -100,11 +100,11 @@ function LoginForm() {
     setError(null);
     setSubmitting(true);
     try {
-      await api("/auth/login", {
+      const res = await api("/auth/login", {
         method: "POST",
         body: JSON.stringify({ email, password }),
       });
-      setToken();
+      setToken(res?.access_token);
       showToast("Signed in successfully", "success");
       const redirect = getSafeRedirectUrl(searchParams.get("redirect"));
       router.push(redirect);
