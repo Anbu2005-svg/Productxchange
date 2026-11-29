@@ -64,3 +64,15 @@ export function formatInr(amount: number): string {
     maximumFractionDigits: 0,
   }).format(amount);
 }
+
+/**
+ * Sanitizes rupee amount text input (allows digits and at most one decimal point with 2 decimal places).
+ */
+export function sanitizeRupeeInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  const dotIdx = cleaned.indexOf(".");
+  if (dotIdx === -1) return cleaned;
+  const intPart = cleaned.slice(0, dotIdx);
+  const decPart = cleaned.slice(dotIdx + 1).replace(/\./g, "").slice(0, 2);
+  return `${intPart}.${decPart}`;
+}

@@ -17,6 +17,7 @@ import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import Badge, { TypeTag } from "@/components/ui/Badge";
 import UpiPaymentModal from "@/components/UpiPaymentModal";
+import { sanitizeRupeeInput } from "@/lib/upi";
 import {
   Check,
   X,
@@ -1018,10 +1019,11 @@ export default function DealsPage() {
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <Input
                       label="Counter price (₹)"
-                      type="number"
+                      type="text"
+                      inputMode="decimal"
                       placeholder="e.g. 350"
                       value={counterAmount}
-                      onChange={(e) => setCounterAmount(e.target.value)}
+                      onChange={(e) => setCounterAmount(sanitizeRupeeInput(e.target.value))}
                     />
                     <Input
                       label="Note to other party"

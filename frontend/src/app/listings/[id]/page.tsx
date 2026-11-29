@@ -21,6 +21,7 @@ import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import { Badge, TypeTag } from "@/components/ui/Badge";
+import { sanitizeRupeeInput } from "@/lib/upi";
 import {
   Bookmark,
   Share2,
@@ -175,9 +176,16 @@ export default function ListingDetailPage() {
     setStatus(null);
     try {
       const isRent = product.transaction_type === "RENT";
+      const isDonate = product.transaction_type === "DONATE";
+      const parsedOffer = isDonate ? 0 : Number(offerAmount);
+      if (!isDonate && (offerAmount.trim() === "" || Number.isNaN(parsedOffer) || parsedOffer < 0)) {
+        showToast("Please enter a valid rupee amount.", "error");
+        setSubmittingOffer(false);
+        return;
+      }
       const payload: any = {
         product_id: product.id,
-        offer_amount: offerAmount ? parseFloat(offerAmount) : product.price,
+        offer_amount: parsedOffer,
         notes: notes.trim() || undefined,
       };
       if (isRent && rentalDays) {
@@ -636,12 +644,12 @@ export default function ListingDetailPage() {
           {product.transaction_type !== "DONATE" && (
             <Input
               label="Offered price (₹)"
-              type="number"
-              min="0"
-              step="1"
+              type="text"
+              inputMode="decimal"
+              placeholder="e.g. 250"
               required
               value={offerAmount}
-              onChange={(e) => setOfferAmount(e.target.value)}
+              onChange={(e) => setOfferAmount(sanitizeRupeeInput(e.target.value))}
               helperText={`Listing price: ${formatPrice(product.price)}`}
             />
           )}
