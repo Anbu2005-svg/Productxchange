@@ -46,6 +46,46 @@ function GoogleIcon() {
 }
 
 const PENDING_SIGNUP_KEY = "px_pending_signup";
+const PENDING_SIGNUP_TTL_MS = 15 * 60 * 1000;
+
+interface PendingSignupData {
+  email: string;
+  password: string;
+  full_name: string;
+  college?: string | null;
+  expiresAt?: number;
+}
+
+function savePendingSignup(data: Omit<PendingSignupData, "expiresAt">) {
+  try {
+    const payload: PendingSignupData = {
+      ...data,
+      expiresAt: Date.now() + PENDING_SIGNUP_TTL_MS,
+    };
+    localStorage.setItem(PENDING_SIGNUP_KEY, JSON.stringify(payload));
+  } catch {}
+}
+
+function loadPendingSignup(): PendingSignupData | null {
+  try {
+    const raw = localStorage.getItem(PENDING_SIGNUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingSignupData;
+    if (parsed.expiresAt && Date.now() > parsed.expiresAt) {
+      localStorage.removeItem(PENDING_SIGNUP_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingSignup() {
+  try {
+    localStorage.removeItem(PENDING_SIGNUP_KEY);
+  } catch {}
+}
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -80,9 +120,7 @@ export default function RegisterPage() {
         supabase_access_token: accessToken,
       }),
     });
-    try {
-      sessionStorage.removeItem(PENDING_SIGNUP_KEY);
-    } catch {}
+    clearPendingSignup();
     setToken(res?.access_token);
     showToast("Account created successfully", "success");
 
@@ -122,11 +160,7 @@ export default function RegisterPage() {
         })
           .then(async (res) => {
             const verifiedEmail = (res.email || "").trim().toLowerCase();
-            let pending: { email?: string; password?: string; full_name?: string; college?: string } | null = null;
-            try {
-              const raw = sessionStorage.getItem(PENDING_SIGNUP_KEY);
-              if (raw) pending = JSON.parse(raw);
-            } catch {}
+            const pending = loadPendingSignup();
 
             if (
               pending &&
@@ -204,17 +238,12 @@ export default function RegisterPage() {
     setSubmitting(true);
     setError(null);
     try {
-      try {
-        sessionStorage.setItem(
-          PENDING_SIGNUP_KEY,
-          JSON.stringify({
-            email: form.email.trim().toLowerCase(),
-            full_name: form.full_name.trim(),
-            password: form.password,
-            college: form.college.trim() || null,
-          })
-        );
-      } catch {}
+      savePendingSignup({
+        email: form.email.trim().toLowerCase(),
+        full_name: form.full_name.trim(),
+        password: form.password,
+        college: form.college.trim() || null,
+      });
       await api("/auth/register/send-link", {
         method: "POST",
         body: JSON.stringify({
