@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef, useCallback } from "react";
 import Link from "next/link";
-import { api, getToken, API_BASE } from "@/lib/api";
+import { api, getToken, getAuthToken, API_BASE } from "@/lib/api";
 import { Bell, CheckCheck, MessageSquare, Handshake, CheckCircle2, Star } from "lucide-react";
 
 type NotificationItem = {
@@ -72,7 +72,9 @@ export default function NotificationBell() {
         const apiBase = API_BASE;
         const wsProto = apiBase.startsWith("https") ? "wss" : "ws";
         const wsHost = apiBase.replace(/^https?:\/\//, "");
-        const wsUrl = `${wsProto}://${wsHost}/notifications/ws`;
+        const authToken = getAuthToken();
+        const qs = authToken ? `?token=${encodeURIComponent(authToken)}` : "";
+        const wsUrl = `${wsProto}://${wsHost}/notifications/ws${qs}`;
 
         ws = new WebSocket(wsUrl);
 

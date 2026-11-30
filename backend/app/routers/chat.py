@@ -264,6 +264,7 @@ async def websocket_chat(
     last_msg_time = 0.0
     recent_msg_count = 0
     last_typing_time = 0.0
+    last_call_offer_time = 0.0
 
     db.rollback()
     try:
@@ -305,6 +306,40 @@ async def websocket_chat(
                     "sender_id": user_id,
                     "is_typing": bool(data.get("is_typing", True)),
                 })
+                continue
+
+            if data.get("type") == "webrtc_signal":
+                signal = data.get("signal")
+                if signal not in ("offer", "answer", "ice-candidate", "hangup", "decline"):
+                    continue
+                forward_payload = {
+                    "type": "webrtc_signal",
+                    "sender_id": user_id,
+                    "signal": signal,
+                }
+                if "sdp" in data:
+                    forward_payload["sdp"] = data["sdp"]
+                if "candidate" in data:
+                    forward_payload["candidate"] = data["candidate"]
+
+                if signal == "offer":
+                    now = time.time()
+                    if now - last_call_offer_time >= 10.0:
+                        last_call_offer_time = now
+                        from app.routers.notifications import create_notification
+                        caller_name = user.name or f"Student #{user.id}"
+                        create_notification(
+                            db,
+                            other_id,
+                            "NEW_MESSAGE",
+                            f"Incoming voice call from {caller_name}",
+                            "Tap to open chat and answer the call.",
+                            f"/chat/{conversation_id}",
+                        )
+                        db.commit()
+                        db.rollback()
+
+                await manager.broadcast_chat(conversation_id, forward_payload)
                 continue
 
             now = time.time()
