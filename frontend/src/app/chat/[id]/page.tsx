@@ -11,7 +11,6 @@ import {
   Loader2,
   Package,
   ExternalLink,
-  Phone,
 } from "lucide-react";
 
 type Message = {
@@ -46,9 +45,6 @@ export default function ChatThreadPage() {
   const [error, setError] = useState<string | null>(null);
   const [isWsConnected, setIsWsConnected] = useState(false);
   const [isOtherTyping, setIsOtherTyping] = useState(false);
-  const [callOpen, setCallOpen] = useState(false);
-  const [incomingCall, setIncomingCall] = useState(false);
-  const [incomingOffer, setIncomingOffer] = useState<RTCSessionDescriptionInit | null>(null);
 
   const currentUserIdRef = useRef<number | null>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -130,20 +126,6 @@ export default function ChatThreadPage() {
                   if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
                   typingTimeoutRef.current = setTimeout(() => setIsOtherTyping(false), 3000);
                 }
-              }
-              return;
-            }
-
-            if (data.type === "webrtc_signal") {
-              if (
-                data.signal === "offer" &&
-                data.sdp &&
-                currentUserIdRef.current &&
-                data.sender_id !== currentUserIdRef.current
-              ) {
-                setIncomingOffer(data.sdp);
-                setIncomingCall(true);
-                setCallOpen(true);
               }
               return;
             }
@@ -286,22 +268,9 @@ export default function ChatThreadPage() {
         </div>
 
         <div className="flex items-center gap-3">
-          {otherUserId && (
-            <button
-              type="button"
-              disabled={!isWsConnected}
-              onClick={() => {
-                setIncomingCall(false);
-                setIncomingOffer(null);
-                setCallOpen(true);
-              }}
-              title={isWsConnected ? `Voice call ${otherUserName}` : "Connecting to call service..."}
-              aria-label={`Voice call ${otherUserName}`}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-surface-muted px-2.5 text-xs font-medium text-text transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Phone className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span className="hidden sm:inline">Call</span>
-            </button>
+          {currentUser && otherUserId && (
+            <VoiceCallModal key={conversationId} socket={isWsConnected ? wsRef.current : null}
+              currentUserId={currentUser.id} otherUserName={otherUserName} />
           )}
           <div className="flex items-center gap-1.5 text-[11px] text-text-tertiary">
             <span
@@ -436,22 +405,6 @@ export default function ChatThreadPage() {
         </button>
       </form>
 
-      {currentUser && otherUserId && (
-        <VoiceCallModal
-          wsRef={wsRef}
-          currentUserId={currentUser.id}
-          otherUserId={otherUserId}
-          otherUserName={otherUserName}
-          open={callOpen}
-          onClose={() => {
-            setCallOpen(false);
-            setIncomingCall(false);
-            setIncomingOffer(null);
-          }}
-          incoming={incomingCall}
-          incomingOffer={incomingOffer}
-        />
-      )}
     </div>
   );
 }

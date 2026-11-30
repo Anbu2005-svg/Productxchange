@@ -6,6 +6,7 @@ from app.models.product import Product, ProductStatus
 from app.models.user import User
 from app.routers.notifications import create_notification
 from app.core.email import send_transactional_email
+from app.core.config import settings
 
 
 class TransactionService:
@@ -88,7 +89,7 @@ class TransactionService:
                 send_transactional_email(
                     to_email=target_user.email,
                     subject=f"[ProductXchange] {subject}",
-                    text_content=f"Hello,\n\n{message}\n\nView deal details at http://localhost:3000/deals\n\n— ProductXchange Campus Platform"
+                    text_content=f"Hello,\n\n{message}\n\nView deal details at {settings.frontend_link('/deals')}\n\n— ProductXchange Campus Platform"
                 )
         except Exception:
             pass

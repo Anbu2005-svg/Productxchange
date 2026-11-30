@@ -7,6 +7,7 @@ from sqlalchemy import or_, and_
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.config import settings
 from app.core.security import get_current_user, decode_session
 from app.core.rate_limit import rate_limit_dependency
 from app.core.websocket import manager
@@ -195,7 +196,7 @@ async def send_message(conversation_id: int, payload: MessageCreate, user: User 
             other_user.email,
             user.full_name or "Campus student",
             content[:120],
-            f"http://localhost:3000/chat/{conversation_id}",
+            settings.frontend_link(f"/chat/{conversation_id}"),
         )
 
     db.commit()
@@ -224,7 +225,6 @@ async def websocket_chat(
 ):
     """Real-time bi-directional chat socket."""
     # Allow authentication via query param OR secure HttpOnly cookie
-    from app.core.config import settings
     origin = websocket.headers.get("origin")
     if origin and origin not in settings.CORS_ORIGINS:
         await websocket.close(code=1008)
@@ -310,8 +310,11 @@ async def websocket_chat(
 
             if data.get("type") == "webrtc_signal":
                 signal = data.get("signal")
-                if signal not in ("offer", "answer", "ice-candidate", "hangup", "decline"):
+                if signal not in ("offer", "ringing", "check-ringing", "answer", "ice-candidate", "hangup", "decline"):
                     continue
+                if _blocked_between(db, user_id, other_id):
+                    await websocket.close(code=1008)
+                    break
                 forward_payload = {
                     "type": "webrtc_signal",
                     "sender_id": user_id,
@@ -321,13 +324,17 @@ async def websocket_chat(
                     forward_payload["sdp"] = data["sdp"]
                 if "candidate" in data:
                     forward_payload["candidate"] = data["candidate"]
+                if isinstance(data.get("call_id"), str) and len(data["call_id"]) <= 64:
+                    forward_payload["call_id"] = data["call_id"]
+                if isinstance(data.get("remaining_ms"), int):
+                    forward_payload["remaining_ms"] = min(60000, max(0, data["remaining_ms"]))
 
                 if signal == "offer":
                     now = time.time()
                     if now - last_call_offer_time >= 10.0:
                         last_call_offer_time = now
                         from app.routers.notifications import create_notification
-                        caller_name = user.name or f"Student #{user.id}"
+                        caller_name = user.full_name or f"Student #{user.id}"
                         create_notification(
                             db,
                             other_id,

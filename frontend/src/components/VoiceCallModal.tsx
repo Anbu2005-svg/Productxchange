@@ -1,286 +1,259 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, Mic, MicOff, X } from "lucide-react";
 import Button from "@/components/ui/Button";
 
-type CallState = "idle" | "ringing" | "connecting" | "connected" | "ended";
+type CallState = "idle" | "preparing" | "ringing" | "connecting" | "connected" | "ended";
 
-interface VoiceCallModalProps {
-  /** The active WebSocket for signaling (shared with the chat thread). */
-  wsRef: React.RefObject<WebSocket | null>;
-  /** Current user's ID. */
-  currentUserId: number;
-  /** ID of the other party in the conversation. */
-  otherUserId: number;
-  /** Display name of the other party. */
-  otherUserName: string;
-  /** Whether this modal is visible. */
-  open: boolean;
-  /** Close handler. */
-  onClose: () => void;
-  /** Whether we are the caller (outgoing) or callee (incoming). */
-  incoming?: boolean;
-  /** Incoming offer SDP, set when we receive a call. */
-  incomingOffer?: RTCSessionDescriptionInit | null;
+interface ActiveCall {
+  id: string;
+  incomingOffer?: RTCSessionDescriptionInit;
+  peer?: RTCPeerConnection;
+  stream?: MediaStream;
+  candidates: RTCIceCandidateInit[];
+  ringsUntil: number;
+  timeout?: ReturnType<typeof setTimeout>;
 }
 
-// Free STUN servers — no account needed
+interface VoiceCallModalProps {
+  socket: WebSocket | null;
+  currentUserId: number;
+  otherUserName: string;
+}
+
+const RING_MS = 60_000;
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
   { urls: "stun:stun2.l.google.com:19302" },
 ];
 
-export default function VoiceCallModal({
-  wsRef,
-  currentUserId,
-  otherUserId,
-  otherUserName,
-  open,
-  onClose,
-  incoming = false,
-  incomingOffer = null,
-}: VoiceCallModalProps) {
+export default function VoiceCallModal({ socket, currentUserId, otherUserName }: VoiceCallModalProps) {
   const [callState, setCallState] = useState<CallState>("idle");
   const [muted, setMuted] = useState(false);
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState<string | null>(null);
-
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
+  const active = useRef<ActiveCall | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const candidateQueueRef = useRef<RTCIceCandidateInit[]>([]);
 
-  // Send signaling message over the existing chat WebSocket
-  const sendSignal = useCallback(
-    (payload: Record<string, unknown>) => {
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(
-          JSON.stringify({
-            type: "webrtc_signal",
-            sender_id: currentUserId,
-            target_id: otherUserId,
-            ...payload,
-          })
-        );
-      }
-    },
-    [wsRef, currentUserId, otherUserId]
-  );
+  const send = useCallback((signal: string, call?: ActiveCall, details: object = {}) => {
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "webrtc_signal", signal, call_id: call?.id, ...details }));
+    }
+  }, [socket]);
 
-  // Cleanup all WebRTC resources
-  const cleanup = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-    }
-    if (pcRef.current) {
-      pcRef.current.close();
-      pcRef.current = null;
-    }
-    candidateQueueRef.current = [];
+  const release = useCallback(() => {
+    const call = active.current;
+    active.current = null;
+    if (!call) return;
+    clearTimeout(call.timeout);
+    call.peer?.close();
+    call.stream?.getTracks().forEach(track => track.stop());
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+  }, []);
+
+  const finish = useCallback((message?: string) => {
+    release();
+    setError(message ?? null);
+    setCallState(message ? "ended" : "idle");
     setDuration(0);
     setMuted(false);
-  }, []);
+  }, [release]);
 
-  // End call
-  const hangUp = useCallback(() => {
-    sendSignal({ signal: "hangup" });
-    cleanup();
-    setCallState("ended");
-    setTimeout(() => onClose(), 1200);
-  }, [sendSignal, cleanup, onClose]);
+  const endCall = (signal: "hangup" | "decline") => {
+    if (active.current) send(signal, active.current);
+    finish();
+  };
+  const hangUp = () => endCall("hangup");
+  const declineCall = () => endCall("decline");
+  const onClose = () => finish();
 
-  // Create peer connection
-  const createPeerConnection = useCallback(() => {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    pcRef.current = pc;
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate) {
-        sendSignal({ signal: "ice-candidate", candidate: event.candidate.toJSON() });
+  const ring = useCallback((call: ActiveCall, remaining: number) => {
+    call.ringsUntil = Date.now() + remaining;
+    call.timeout = setTimeout(() => {
+      if (active.current === call) {
+        send("hangup", call);
+        finish("Call timed out.");
       }
-    };
-
-    pc.ontrack = (event) => {
-      if (remoteAudioRef.current && event.streams[0]) {
-        remoteAudioRef.current.srcObject = event.streams[0];
-      }
-    };
-
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected") {
-        setCallState("connected");
-        timerRef.current = setInterval(() => setDuration((d) => d + 1), 1000);
-      } else if (["disconnected", "failed", "closed"].includes(pc.connectionState)) {
-        cleanup();
-        setCallState("ended");
-        setTimeout(() => onClose(), 1200);
-      }
-    };
-
-    return pc;
-  }, [sendSignal, cleanup, onClose]);
-
-  // Start outgoing call
-  const startCall = useCallback(async () => {
+    }, remaining);
     setError(null);
     setCallState("ringing");
+  }, [finish, send]);
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      localStreamRef.current = stream;
-
-      const pc = createPeerConnection();
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
-      sendSignal({ signal: "offer", sdp: offer });
-    } catch (err: any) {
-      setError(err.message || "Could not access your microphone");
-      setCallState("idle");
-      cleanup();
+  async function preparePeer(call: ActiveCall) {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    if (active.current !== call) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
     }
-  }, [createPeerConnection, sendSignal, cleanup]);
+    call.stream = stream;
+    const peer = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    call.peer = peer;
+    stream.getTracks().forEach(track => peer.addTrack(track, stream));
+    peer.onicecandidate = ({ candidate }) => {
+      if (active.current === call && candidate) send("ice-candidate", call, { candidate });
+    };
+    peer.ontrack = ({ streams }) => {
+      if (active.current === call && remoteAudioRef.current) remoteAudioRef.current.srcObject = streams[0];
+    };
+    peer.onconnectionstatechange = () => {
+      if (active.current !== call) return;
+      if (peer.connectionState === "connected") setCallState("connected");
+      if (peer.connectionState === "failed") {
+        send("hangup", call);
+        finish("The audio connection failed.");
+      }
+    };
+    return peer;
+  }
 
-  // Accept incoming call
-  const acceptCall = useCallback(async () => {
-    if (!incomingOffer) return;
+  async function applyDescription(call: ActiveCall, description: RTCSessionDescriptionInit) {
+    const peer = call.peer!;
+    await peer.setRemoteDescription(description);
+    for (const candidate of call.candidates.splice(0)) await peer.addIceCandidate(candidate);
+  }
+
+  async function startCall() {
+    if (active.current || socket?.readyState !== WebSocket.OPEN) return;
+    const call: ActiveCall = { id: crypto.randomUUID(), candidates: [], ringsUntil: 0 };
+    active.current = call;
     setError(null);
-    setCallState("connecting");
-
+    setCallState("preparing");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      localStreamRef.current = stream;
-
-      const pc = createPeerConnection();
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-
-      await pc.setRemoteDescription(new RTCSessionDescription(incomingOffer));
-
-      // Flush queued ICE candidates
-      for (const c of candidateQueueRef.current) {
-        await pc.addIceCandidate(new RTCIceCandidate(c));
-      }
-      candidateQueueRef.current = [];
-
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-
-      sendSignal({ signal: "answer", sdp: answer });
-    } catch (err: any) {
-      setError(err.message || "Could not access your microphone");
-      setCallState("idle");
-      cleanup();
+      const peer = await preparePeer(call);
+      if (!peer) return;
+      await peer.setLocalDescription(await peer.createOffer());
+      if (active.current !== call) return;
+      ring(call, RING_MS);
+      send("offer", call, { sdp: peer.localDescription, remaining_ms: RING_MS });
+    } catch (err) {
+      if (active.current === call) finish(err instanceof Error ? err.message : "Could not start the call.");
     }
-  }, [incomingOffer, createPeerConnection, sendSignal, cleanup]);
+  }
 
-  // Decline incoming call
-  const declineCall = useCallback(() => {
-    sendSignal({ signal: "decline" });
-    cleanup();
-    setCallState("ended");
-    setTimeout(() => onClose(), 800);
-  }, [sendSignal, cleanup, onClose]);
-
-  // Toggle mute
-  const toggleMute = useCallback(() => {
-    if (localStreamRef.current) {
-      const audioTrack = localStreamRef.current.getAudioTracks()[0];
-      if (audioTrack) {
-        audioTrack.enabled = !audioTrack.enabled;
-        setMuted(!audioTrack.enabled);
+  async function acceptCall() {
+    const call = active.current;
+    if (!call?.incomingOffer || call.peer) return;
+    setCallState("connecting");
+    try {
+      const peer = await preparePeer(call);
+      if (!peer) return;
+      await applyDescription(call, call.incomingOffer);
+      await peer.setLocalDescription(await peer.createAnswer());
+      if (active.current !== call) return;
+      clearTimeout(call.timeout);
+      send("answer", call, { sdp: peer.localDescription });
+    } catch (err) {
+      if (active.current === call) {
+        send("decline", call);
+        finish(err instanceof Error ? err.message : "Could not answer the call.");
       }
     }
-  }, []);
+  }
 
-  // Handle incoming signaling messages (called from parent's WS onmessage)
   useEffect(() => {
-    if (!open) return;
-
-    const handleSignal = (event: MessageEvent) => {
+    if (!socket) return;
+    const handleSignal = async (event: MessageEvent) => {
+      let data;
+      try { data = JSON.parse(event.data); } catch { return; }
+      if (data.type !== "webrtc_signal") return;
+      const call = active.current;
+      if (data.sender_id === currentUserId) {
+        // An incoming call can ring on several devices. Stop ringing once another answers.
+        if (call?.incomingOffer && !call.peer && data.call_id === call.id &&
+            ["answer", "decline"].includes(data.signal)) finish();
+        return;
+      }
+      if (data.signal === "check-ringing") {
+        // The caller retains the offer while ringing. Replay its current ICE candidates
+        // when a notification opens the chat on another device or backend worker.
+        if (call && !call.incomingOffer && call.peer?.signalingState === "have-local-offer") {
+          const remaining = call.ringsUntil - Date.now();
+          if (remaining > 0) send("ringing", call, { sdp: call.peer.localDescription, remaining_ms: remaining });
+        }
+        return;
+      }
+      if (data.signal === "offer" || data.signal === "ringing") {
+        if (call || data.sdp?.type !== "offer") return;
+        const remaining = Math.min(data.remaining_ms ?? RING_MS, RING_MS);
+        if (remaining <= 0) return;
+        const next = { id: data.call_id ?? "legacy", incomingOffer: data.sdp, candidates: [], ringsUntil: 0 };
+        active.current = next;
+        ring(next, remaining);
+        return;
+      }
+      if (!call || (data.call_id && data.call_id !== call.id)) return;
       try {
-        const data = JSON.parse(event.data);
-        if (data.type !== "webrtc_signal") return;
-        if (data.sender_id === currentUserId) return;
-
-        switch (data.signal) {
-          case "answer":
-            if (pcRef.current && data.sdp) {
-              pcRef.current
-                .setRemoteDescription(new RTCSessionDescription(data.sdp))
-                .then(() => {
-                  // Flush queued candidates after remote description is set
-                  for (const c of candidateQueueRef.current) {
-                    pcRef.current?.addIceCandidate(new RTCIceCandidate(c));
-                  }
-                  candidateQueueRef.current = [];
-                  setCallState("connecting");
-                });
-            }
-            break;
-
-          case "ice-candidate":
-            if (data.candidate) {
-              if (pcRef.current && pcRef.current.remoteDescription) {
-                pcRef.current.addIceCandidate(new RTCIceCandidate(data.candidate));
-              } else {
-                candidateQueueRef.current.push(data.candidate);
-              }
-            }
-            break;
-
-          case "hangup":
-          case "decline":
-            cleanup();
-            setCallState("ended");
-            setTimeout(() => onClose(), 1200);
-            break;
+        if (data.signal === "answer" && call.peer?.signalingState === "have-local-offer") {
+          clearTimeout(call.timeout);
+          setCallState("connecting");
+          await applyDescription(call, data.sdp);
+        } else if (data.signal === "ice-candidate" && data.candidate) {
+          if (call.peer?.remoteDescription) await call.peer.addIceCandidate(data.candidate);
+          else call.candidates.push(data.candidate);
+        } else if (["decline", "hangup"].includes(data.signal)) {
+          finish();
         }
       } catch {
-        /* ignore non-JSON messages */
+        if (active.current === call) {
+          send("hangup", call);
+          finish("Could not establish the audio connection.");
+        }
       }
     };
-
-    const ws = wsRef.current;
-    if (ws) {
-      ws.addEventListener("message", handleSignal);
-      return () => ws.removeEventListener("message", handleSignal);
-    }
-  }, [open, wsRef, currentUserId, cleanup, onClose]);
-
-  // Auto-start outgoing call or set ringing for incoming
-  useEffect(() => {
-    if (!open) return;
-    if (incoming && incomingOffer) {
-      setCallState("ringing");
-    } else if (!incoming) {
-      startCall();
-    }
+    const check = () => send("check-ringing");
+    const disconnected = () => finish();
+    socket.addEventListener("message", handleSignal);
+    socket.addEventListener("close", disconnected);
+    window.addEventListener("focus", check);
+    check();
     return () => {
-      cleanup();
+      window.removeEventListener("focus", check);
+      socket.removeEventListener("message", handleSignal);
+      socket.removeEventListener("close", disconnected);
+      if (active.current) send("hangup", active.current);
+      finish();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [socket, currentUserId, finish, ring, send]);
 
+  useEffect(() => {
+    if (callState !== "connected") return;
+    const timer = setInterval(() => setDuration(value => value + 1), 1000);
+    return () => clearInterval(timer);
+  }, [callState]);
+
+  function toggleMute() {
+    const track = active.current?.stream?.getAudioTracks()[0];
+    if (track) {
+      track.enabled = !track.enabled;
+      setMuted(!track.enabled);
+    }
+  }
+
+  const incoming = Boolean(active.current?.incomingOffer);
   const formatTime = (s: number) =>
     `${Math.floor(s / 60)
       .toString()
       .padStart(2, "0")}:${(s % 60).toString().padStart(2, "0")}`;
 
-  if (!open) return null;
+  if (callState === "idle") return (
+    <button
+      type="button"
+      disabled={!socket}
+      onClick={startCall}
+      title={socket ? `Voice call ${otherUserName}` : "Connecting to call service..."}
+      aria-label={`Voice call ${otherUserName}`}
+      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-surface-muted px-2.5 text-xs font-medium text-text transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <Phone className="h-3.5 w-3.5" strokeWidth={1.75} />
+      <span className="hidden sm:inline">Call</span>
+    </button>
+  );
 
   const stateLabel: Record<CallState, string> = {
-    idle: "Preparing...",
+    idle: "",
+    preparing: "Waiting for microphone…",
     ringing: incoming ? `${otherUserName} is calling...` : `Calling ${otherUserName}...`,
     connecting: "Connecting...",
     connected: formatTime(duration),

@@ -23,6 +23,8 @@
 - **Rentals** get a reminder within two days of their current due date. The renter can request more days and the owner can approve or decline. The owner confirms receipt before relisting. If the listing expired during the rental, the return starts a new 30-day window. Each participant can store one private JPEG of up to 2 MB and file a dispute for moderation.
 - **Web Push** uses the existing browser subscription keys to encrypt payloads. Configure VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT in the backend environment with a matching P-256 key pair and a mailto or HTTPS subject. The public key is the URL-safe base64 uncompressed point. The private key can be a URL-safe base64 32-byte scalar or a supported key file. Browser push needs HTTPS outside localhost and remains unavailable until configured. Persisted in-app notifications are available when push is disabled or its in-process queue is full.
 - **Real-time delivery** shares chat and notification events through Redis. Set the same REDIS_URL for all backend processes. With Redis unavailable, each worker still serves its own connections. The API remains the source of truth for events missed while disconnected.
+- **In-app voice calling & camera capture** let students place peer-to-peer WebRTC voice calls inside `/chat/{id}` without sharing phone numbers (with Web Push incoming-call alerts, late-join ringing replay, and `Permissions-Policy: microphone=(self)`), and capture listing photos directly from the device camera alongside file uploads.
+- **Production email links** use `PUBLIC_FRONTEND_URL` (falling back to the configured `CORS_ORIGINS` origin) so password-reset and deal alert emails point to the deployed frontend URL instead of localhost.
 - **Database** uses fixed-scale amounts on PostgreSQL and versioned revisions for its schema. Back up and restore to a disposable database before applying migrations to an existing environment. From backend, run python -m alembic upgrade head against a configured PostgreSQL/PostGIS database before starting FastAPI. Reconcile any duplicate confirmed deals before applying the unique index. For a database bootstrapped before Alembic, reconcile its schema and version history before running the migration. Local SQLite retains its development bootstrap.
 
 With Node.js 24, run npm ci and npm run build from frontend. Run python -m pytest -q from backend with a disposable local database. CI also exercises competing confirmations against PostgreSQL and restores a database dump into a separate database. Set PX_TEST_POSTGRES=1 and DATABASE_URL for the PostgreSQL concurrency test when a disposable PostgreSQL/PostGIS instance is available.
@@ -158,6 +160,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
   - **WebSocket / REST Hybrid**: Real-time bidirectional messaging powered by FastAPI WebSockets (`/chat/ws`) with REST polling fallback.
   - **Single-Query Unread Counter**: Aggregates unread conversation counts in a single $O(1)$ SQL index pass, keeping header notification badges instantaneous.
   - **In-Chat Offer Actions**: Students can propose, accept, or counter price offers directly within the messaging interface without navigating away.
+  - **In-App WebRTC Voice Calling**: Students can voice-call counterparties directly from the chat header (`VoiceCallModal.tsx`) without exposing phone numbers. Signaling runs over the chat WebSocket with server-verified sender IDs, late-join ringing replay (`call_id` / `remaining_ms`), and automatic Web Push incoming-call alerts.
   - **Defensive Message Sanitization**: All chat messages and media attachments are sanitized against HTML/XSS injection, SSRF, and CRLF (`\r\n`) protocol tampering.
 
 ### 7. Asynchronous Non-Blocking Web Push Notifications
@@ -513,11 +516,11 @@ productxchange/
 │   ├── public/
 │   │   ├── icons/            # High-resolution PWA icons (192px, 512px, maskable, apple)
 │   │   ├── manifest.json     # W3C Progressive Web App manifest
-│   │   ├── sw.js             # Service Worker v2 (caching, offline fallback, push)
+│   │   ├── sw.js             # Service Worker v4 (px-pwa-v4 caching, offline fallback, push)
 │   │   └── offline.html      # Standalone branded offline experience
 │   ├── src/
 │   │   ├── app/              # Next.js 16 App Router pages
-│   │   ├── components/       # UI components (MobileBottomNav, PwaInstallPrompt, BarcodeScannerModal, UpiPaymentModal)
+│   │   ├── components/       # UI components (MobileBottomNav, PwaInstallPrompt, BarcodeScannerModal, CameraCaptureModal, UpiPaymentModal, VoiceCallModal)
 │   │   │   └── ui/           # 9 Shared UI Primitives (Button, Input, Select, Badge, Card, Modal...)
 │   │   ├── proxy.ts          # Login-first routing
 │   │   └── lib/              # Client API helper, ISBN lookup, UPI builder & QR matrix generator

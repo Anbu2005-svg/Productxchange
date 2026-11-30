@@ -903,7 +903,7 @@ def forgot_password(request: Request, payload: ForgotPasswordRequest, db: Sessio
         "exp": datetime.now(timezone.utc) + timedelta(minutes=30),
     }
     reset_token = jwt.encode(token_payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
-    reset_url = f"http://localhost:3000/login?reset_token={reset_token}"
+    reset_url = settings.frontend_link(f"/login?reset_token={reset_token}")
     send_password_reset_email(user.email, user.full_name or "Student", reset_url)
 
     # Security: Never return reset tokens in HTTP API responses in production environments.

@@ -1,7 +1,7 @@
 import json
 import os
 from typing import Union
-from pydantic import field_validator
+from pydantic import AnyHttpUrl, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     # Core
     PROJECT_NAME: str = "ProductXchange"
     ENV: str = "development"
+    PUBLIC_FRONTEND_URL: AnyHttpUrl | None = None
     CORS_ORIGINS: Union[list[str], str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     @field_validator("CORS_ORIGINS", mode="before")
@@ -25,6 +26,15 @@ class Settings(BaseSettings):
         if s.startswith("["):
             return json.loads(s)
         return [origin.strip() for origin in s.split(",") if origin.strip()]
+
+    def frontend_link(self, path: str) -> str:
+        if self.PUBLIC_FRONTEND_URL:
+            origin = str(self.PUBLIC_FRONTEND_URL)
+        else:
+            # Existing deployments already configure trusted frontend origins for CORS.
+            origins = [url for url in self.CORS_ORIGINS if url.startswith(("https://", "http://"))]
+            origin = next((url for url in origins if url.startswith("https://")), origins[0] if origins else "http://localhost:3000")
+        return f"{origin.rstrip('/')}/{path.lstrip('/')}"
 
     # Database (defaults to local SQLite file in backend/productxchange.db if not overridden)
     DATABASE_URL: str = f"sqlite:///{DEFAULT_SQLITE_PATH}"
