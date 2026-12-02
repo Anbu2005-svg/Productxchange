@@ -96,18 +96,41 @@ function LoginForm() {
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
-    if (!isEmailValid || !password) return;
+    const trimmedEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail) || !password) return;
     setError(null);
     setSubmitting(true);
-    try {
-      const res = await api("/auth/login", {
+
+    const attemptLogin = () =>
+      api("/auth/login", {
         method: "POST",
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: trimmedEmail, password }),
       });
-      setToken(res?.access_token);
+
+    try {
+      let res: { access_token?: string } | null = null;
+      try {
+        res = await attemptLogin();
+      } catch (firstErr: any) {
+        const msg = String(firstErr?.message || "");
+        const isTransient =
+          firstErr instanceof TypeError ||
+          msg.includes("Failed to fetch") ||
+          msg.includes("Request failed: 502") ||
+          msg.includes("Request failed: 503");
+        if (!isTransient) throw firstErr;
+        await new Promise((r) => setTimeout(r, 2500));
+        res = await attemptLogin();
+      }
+
+      if (!res?.access_token) {
+        throw new Error("Login succeeded without a session token. Please try again.");
+      }
+
+      setToken(res.access_token);
       showToast("Signed in successfully", "success");
       const redirect = getSafeRedirectUrl(searchParams.get("redirect"));
-      router.push(redirect);
+      window.location.replace(redirect);
     } catch (err: any) {
       setError(err.message || "Invalid email or password");
     } finally {

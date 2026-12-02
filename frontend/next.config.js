@@ -12,13 +12,28 @@ const nextConfig = {
     ],
   },
   async headers() {
+    const apiBase = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
+    const wsBase = apiBase.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
+    const csp = [
+      "default-src 'self'",
+      "script-src 'self' 'unsafe-inline'",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      `img-src 'self' data: blob: https: ${apiBase}`,
+      `connect-src 'self' ${apiBase} ${wsBase} https://*.supabase.co https://openlibrary.org https://www.googleapis.com https://*.basemaps.cartocdn.com`,
+      "object-src 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+    ].join("; ");
+
     return [
       {
         source: "/:path*",
         headers: [
           {
             key: "X-Frame-Options",
-            value: "SAMEORIGIN",
+            value: "DENY",
           },
           {
             key: "X-Content-Type-Options",
@@ -30,7 +45,15 @@ const nextConfig = {
           },
           {
             key: "Permissions-Policy",
-            value: "camera=(self), geolocation=(self), microphone=(self)",
+            value: "camera=(self), geolocation=(self), microphone=(self), payment=(), usb=(), display-capture=()",
+          },
+          {
+            key: "Strict-Transport-Security",
+            value: "max-age=31536000; includeSubDomains; preload",
+          },
+          {
+            key: "Content-Security-Policy",
+            value: csp,
           },
         ],
       },

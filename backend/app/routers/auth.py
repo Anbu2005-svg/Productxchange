@@ -355,6 +355,11 @@ def _verify_supabase_user_token(access_token: str) -> dict:
     data = resp.json()
     if not data.get("email"):
         raise HTTPException(status_code=400, detail="Verified email missing from Supabase response.")
+    if ("email_confirmed_at" in data or "confirmed_at" in data) and not (data.get("email_confirmed_at") or data.get("confirmed_at")):
+        raise HTTPException(status_code=403, detail="Please confirm your email address before signing in.")
+    meta = data.get("user_metadata") or {}
+    if meta.get("email_verified") is False:
+        raise HTTPException(status_code=403, detail="Please confirm your email address before signing in.")
     return data
 
 

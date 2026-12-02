@@ -76,9 +76,13 @@ settings = Settings()
 if settings.STORAGE_BACKEND == "supabase" and not (settings.SUPABASE_URL and settings.SUPABASE_KEY):
     settings.STORAGE_BACKEND = "local"
 
-# Security check: fail-fast if default JWT secret is used in production
-if settings.ENV == "production" and (settings.JWT_SECRET in ("CHANGE_ME_IN_PRODUCTION", "anbu-productxchange-secret-key-2026") or len(settings.JWT_SECRET) < 32):
-    raise ValueError("CRITICAL SECURITY ERROR: Insecure or default JWT_SECRET detected in production! Set a random 32+ character secret.")
+# Security check: fail-fast if default/weak JWT secret is used outside local development/tests
+_env_name = settings.ENV.strip().lower()
+if _env_name not in ("development", "dev", "test", "testing") and (
+    settings.JWT_SECRET in ("CHANGE_ME_IN_PRODUCTION", "anbu-productxchange-secret-key-2026")
+    or len(settings.JWT_SECRET) < 32
+):
+    raise ValueError("CRITICAL SECURITY ERROR: Insecure or default JWT_SECRET detected! Set a random 32+ character secret.")
 
 # Normalize relative sqlite paths to always point to backend/productxchange.db
 if settings.DATABASE_URL in ("sqlite:///./productxchange.db", "sqlite:///productxchange.db"):

@@ -26,6 +26,14 @@ function timeAgo(dateStr: string): string {
   return `${days}d ago`;
 }
 
+function getSafeNotificationLink(link: string | null): string | null {
+  if (!link || typeof link !== "string") return null;
+  if (link.startsWith("/") && !link.startsWith("//") && !link.startsWith("/\\")) {
+    return link;
+  }
+  return null;
+}
+
 function getNotificationIcon(type: string) {
   switch (type) {
     case "OFFER_RECEIVED":
@@ -256,8 +264,9 @@ export default function NotificationBell() {
                   </div>
                 );
 
-                return n.link ? (
-                  <Link key={n.id} href={n.link}>
+                const safeLink = getSafeNotificationLink(n.link);
+                return safeLink ? (
+                  <Link key={n.id} href={safeLink}>
                     {content}
                   </Link>
                 ) : (

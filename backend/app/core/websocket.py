@@ -73,7 +73,17 @@ class ConnectionManager:
     async def send_user_notification(self, user_id, notification_data):
         await self.broadcast("user", user_id, notification_data)
 
+    def _is_origin_allowed(self, websocket: WebSocket) -> bool:
+        origin = websocket.headers.get("origin")
+        if not origin:
+            return True
+        allowed = {o.rstrip("/") for o in settings.CORS_ORIGINS}
+        return origin.rstrip("/") in allowed
+
     async def connect_chat(self, conversation_id: int, websocket: WebSocket):
+        if not self._is_origin_allowed(websocket):
+            await websocket.close(code=1008)
+            return
         await websocket.accept()
         conns = self.chat_connections.setdefault(conversation_id, set())
         # Evict oldest socket if connection count exceeds limit (prevents FD starvation)
@@ -112,6 +122,9 @@ class ConnectionManager:
             self.disconnect_chat(conversation_id, dead)
 
     async def connect_user(self, user_id: int, websocket: WebSocket):
+        if not self._is_origin_allowed(websocket):
+            await websocket.close(code=1008)
+            return
         await websocket.accept()
         conns = self.user_connections.setdefault(user_id, set())
         # Evict oldest notification socket if client opens > 10 connections

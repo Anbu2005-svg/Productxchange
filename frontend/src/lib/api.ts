@@ -17,7 +17,9 @@ function getCookie(name: string): string | null {
 
 function deleteCookie(name: string) {
   const isSecure = typeof window !== "undefined" && window.location.protocol === "https:";
-  document.cookie = `${name}=; Max-Age=0; path=/; SameSite=Strict${isSecure ? "; Secure" : ""}`;
+  const secureFlag = isSecure ? "; Secure" : "";
+  document.cookie = `${name}=; Max-Age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Strict${secureFlag}`;
+  document.cookie = `${name}=; Max-Age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/${secureFlag}`;
 }
 
 export function getToken(): string | null {
@@ -57,11 +59,26 @@ export function removeToken() {
 }
 
 export async function logout() {
-  try {
-    await api("/auth/logout", { method: "POST" });
-  } finally {
-    removeToken();
+  const authToken = getAuthToken();
+  removeToken();
+
+  if (typeof window !== "undefined" && "caches" in window) {
+    caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).catch(() => {});
   }
+
+  try {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
+    await fetch(`${API_BASE}/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+      keepalive: true,
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+      signal: controller?.signal,
+    }).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  } catch {}
 }
 
 export function resolveImageUrl(url?: string | null): string {

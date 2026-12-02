@@ -48,13 +48,18 @@ def _prune_expired_rate_store(now: float):
 
 
 def get_client_ip(request: Request) -> str:
-    """Extract client IP, only trusting X-Forwarded-For if request originates from a trusted proxy."""
-    direct_ip = request.client.host if request.client else "127.0.0.1"
+    """Extract client IP, honoring the rightmost untrusted X-Forwarded-For hop from a trusted proxy."""
+    direct_ip = request.client.host if request.client else "unknown"
     # Only honor X-Forwarded-For if direct peer is trusted
     if direct_ip in TRUSTED_PROXIES:
         forwarded = request.headers.get("X-Forwarded-For")
         if forwarded:
-            return forwarded.split(",")[0].strip()
+            hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+            for hop in reversed(hops):
+                if hop not in TRUSTED_PROXIES:
+                    return hop
+            if hops:
+                return hops[-1]
     return direct_ip
 
 

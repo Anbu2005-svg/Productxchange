@@ -46,11 +46,12 @@ function GoogleIcon() {
 }
 
 const PENDING_SIGNUP_KEY = "px_pending_signup";
+const PENDING_SIGNUP_PW_KEY = "px_pending_signup_pw";
 const PENDING_SIGNUP_TTL_MS = 15 * 60 * 1000;
 
 interface PendingSignupData {
   email: string;
-  password: string;
+  password?: string;
   full_name: string;
   college?: string | null;
   expiresAt?: number;
@@ -59,10 +60,15 @@ interface PendingSignupData {
 function savePendingSignup(data: Omit<PendingSignupData, "expiresAt">) {
   try {
     const payload: PendingSignupData = {
-      ...data,
+      email: data.email,
+      full_name: data.full_name,
+      college: data.college,
       expiresAt: Date.now() + PENDING_SIGNUP_TTL_MS,
     };
     localStorage.setItem(PENDING_SIGNUP_KEY, JSON.stringify(payload));
+    if (data.password) {
+      sessionStorage.setItem(PENDING_SIGNUP_PW_KEY, data.password);
+    }
   } catch {}
 }
 
@@ -73,9 +79,11 @@ function loadPendingSignup(): PendingSignupData | null {
     const parsed = JSON.parse(raw) as PendingSignupData;
     if (parsed.expiresAt && Date.now() > parsed.expiresAt) {
       localStorage.removeItem(PENDING_SIGNUP_KEY);
+      sessionStorage.removeItem(PENDING_SIGNUP_PW_KEY);
       return null;
     }
-    return parsed;
+    const pw = sessionStorage.getItem(PENDING_SIGNUP_PW_KEY) || undefined;
+    return { ...parsed, password: pw };
   } catch {
     return null;
   }
@@ -84,6 +92,7 @@ function loadPendingSignup(): PendingSignupData | null {
 function clearPendingSignup() {
   try {
     localStorage.removeItem(PENDING_SIGNUP_KEY);
+    sessionStorage.removeItem(PENDING_SIGNUP_PW_KEY);
   } catch {}
 }
 

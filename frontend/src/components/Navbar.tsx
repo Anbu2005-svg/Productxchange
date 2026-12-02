@@ -129,7 +129,11 @@ export default function Navbar() {
     await logout();
     setUser(null);
     setMenuOpen(false);
-    router.push("/login");
+    if (typeof window !== "undefined") {
+      window.location.replace("/login");
+    } else {
+      router.push("/login");
+    }
   }
 
   const navLinks = [

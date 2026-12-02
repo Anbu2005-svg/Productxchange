@@ -43,9 +43,22 @@ app = FastAPI(title=settings.PROJECT_NAME, lifespan=lifespan)
 async def check_request_origin(request: Request, call_next):
     origin = request.headers.get("origin")
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
-        allowed_origin = origin in settings.CORS_ORIGINS or origin == str(request.base_url).rstrip("/")
-        if (origin and not allowed_origin) or (not origin and request.headers.get("sec-fetch-site") == "cross-site"):
+        allowed_origins = {o.rstrip("/") for o in settings.CORS_ORIGINS}
+        if settings.ENV.strip().lower() in ("development", "dev", "test", "testing") or os.getenv("PYTEST_CURRENT_TEST"):
+            allowed_origins.add(str(request.base_url).rstrip("/"))
+        normalized_origin = origin.rstrip("/") if origin else None
+        if normalized_origin and normalized_origin not in allowed_origins:
             return PlainTextResponse("Request origin is not allowed", status_code=403)
+        if not origin:
+            if request.headers.get("sec-fetch-site") == "cross-site":
+                return PlainTextResponse("Request origin is not allowed", status_code=403)
+            referer = request.headers.get("referer")
+            if referer:
+                from urllib.parse import urlsplit
+                parts = urlsplit(referer)
+                ref_origin = f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
+                if ref_origin and ref_origin not in allowed_origins:
+                    return PlainTextResponse("Request origin is not allowed", status_code=403)
     return await call_next(request)
 
 
@@ -59,8 +72,13 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=()"
     # Dynamic connect-src including configured CORS origins and their WebSocket equivalents
-    allowed_connect = ["'self'", "http://localhost:8000", "http://127.0.0.1:8000", "ws://localhost:8000", "ws://127.0.0.1:8000"]
+    is_dev = settings.ENV.strip().lower() in ("development", "dev", "test", "testing")
+    allowed_connect = ["'self'"]
+    if is_dev:
+        allowed_connect.extend(["http://localhost:8000", "http://127.0.0.1:8000", "ws://localhost:8000", "ws://127.0.0.1:8000"])
     for origin in settings.CORS_ORIGINS:
+        if not is_dev and ("localhost" in origin or "127.0.0.1" in origin):
+            continue
         if origin not in allowed_connect:
             allowed_connect.append(origin)
         ws_origin = origin.replace("https://", "wss://").replace("http://", "ws://")
@@ -122,7 +140,7 @@ app.add_middleware(StructuredLoggingMiddleware)
 # 4. Secure CORS Middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS if settings.ENV == "development" else [o for o in settings.CORS_ORIGINS if "localhost" not in o],
+    allow_origins=settings.CORS_ORIGINS if settings.ENV.strip().lower() in ("development", "dev", "test", "testing") else [o for o in settings.CORS_ORIGINS if "localhost" not in o and "127.0.0.1" not in o],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "Accept", "Origin", "X-Requested-With", "X-Request-ID"],
