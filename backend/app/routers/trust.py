@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.core.database import get_db, is_sqlite
 from app.core.security import get_current_user
 from app.models.user import User
 from app.models.transaction import Transaction, TransactionState
@@ -25,7 +25,10 @@ def create_review(payload: ReviewCreate, user: User = Depends(get_current_user),
         raise HTTPException(status_code=400, detail="Rating must be 1-5")
 
     reviewee_id = tx.seller_id if user.id == tx.buyer_id else tx.buyer_id
-    reviewee = db.query(User).filter(User.id == reviewee_id).first()
+    reviewee_query = db.query(User).filter(User.id == reviewee_id)
+    if not is_sqlite:
+        reviewee_query = reviewee_query.with_for_update()
+    reviewee = reviewee_query.first()
     if not reviewee:
         raise HTTPException(status_code=404, detail="Reviewee user account not found")
 

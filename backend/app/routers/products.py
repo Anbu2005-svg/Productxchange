@@ -12,9 +12,9 @@ from sqlalchemy import cast
 from geoalchemy2 import Geography
 from geoalchemy2.functions import ST_MakePoint, ST_SetSRID, ST_Distance, ST_DWithin
 
-from app.core.database import get_db
+from app.core.database import get_db, is_sqlite
 from app.core.config import settings
-from app.core.security import get_current_user, get_optional_current_user
+from app.core.security import get_current_user, get_optional_current_user, is_safe_image_url
 from app.core.rate_limit import check_rate_limit
 from app.models.user import User
 from app.models.product import Product, ProductStatus
@@ -167,6 +167,10 @@ def _escape_like_pattern(text: str) -> str:
 
 @router.post("", response_model=ProductOut)
 def create_product(payload: ProductCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # Lock the seller row on PostgreSQL so concurrent requests cannot race past the 50-listing cap
+    if not is_sqlite:
+        db.query(User).filter(User.id == user.id).with_for_update().first()
+
     # Cap active listings per user to prevent bot / sybil spam flooding
     active_count = db.query(Product).filter(
         Product.seller_id == user.id,
@@ -454,17 +458,7 @@ VALID_3D_ANGLES = {"front", "right", "back", "left", "top", "bottom"}
 
 
 def _is_safe_image_url(url: str) -> bool:
-    if not url or len(url) > 512:
-        return False
-    u = url.strip()
-    if u.startswith("/uploads/"):
-        filename = u[len("/uploads/"):]
-        return bool(re.match(r"^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$", filename))
-    if u.startswith("https://"):
-        # Supabase Storage URLs (e.g. https://<project>.supabase.co/storage/v1/object/public/<bucket>/...)
-        if ".supabase.co/storage/v1/object/public/" in u or (settings.SUPABASE_URL and u.startswith(f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/public/")):
-            return bool(re.search(r"\.(jpg|jpeg|png|webp)(\?.*)?$", u, re.IGNORECASE))
-    return False
+    return is_safe_image_url(url)
 
 
 def _delete_storage_file(u: str):
@@ -583,7 +577,10 @@ def get_product(
 
 @router.patch("/{product_id}", response_model=ProductOut)
 def update_product(product_id: int, payload: ProductUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    product = db.query(Product).filter(Product.id == product_id).first()
+    product_query = db.query(Product).filter(Product.id == product_id)
+    if not is_sqlite:
+        product_query = product_query.with_for_update()
+    product = product_query.first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
     if product.seller_id != user.id:
@@ -616,7 +613,10 @@ def update_product(product_id: int, payload: ProductUpdate, user: User = Depends
             )
 
     for field, value in payload.model_dump(exclude_unset=True).items():
-        setattr(product, field, value)
+        if field == "image_angles":
+            setattr(product, field, json.dumps(value) if value is not None else None)
+        else:
+            setattr(product, field, value)
     db.commit()
     db.refresh(product)
     return _sanitize_product_out(product, user, db)
@@ -624,7 +624,10 @@ def update_product(product_id: int, payload: ProductUpdate, user: User = Depends
 
 @router.delete("/{product_id}")
 def delete_product(product_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    product = db.query(Product).filter(Product.id == product_id).first()
+    product_query = db.query(Product).filter(Product.id == product_id)
+    if not is_sqlite:
+        product_query = product_query.with_for_update()
+    product = product_query.first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
     if product.seller_id != user.id:
@@ -708,7 +711,10 @@ def unsave_product(product_id: int, user: User = Depends(get_current_user), db: 
 @router.post("/{product_id}/bump", response_model=ProductOut)
 def bump_product(product_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Refreshes product created_at timestamp to bump listing to the top of recent searches."""
-    product = db.query(Product).filter(Product.id == product_id).first()
+    product_query = db.query(Product).filter(Product.id == product_id)
+    if not is_sqlite:
+        product_query = product_query.with_for_update()
+    product = product_query.first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
     if product.seller_id != user.id:
@@ -739,7 +745,10 @@ def upload_image(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    product = db.query(Product).filter(Product.id == product_id).first()
+    product_query = db.query(Product).filter(Product.id == product_id)
+    if not is_sqlite:
+        product_query = product_query.with_for_update()
+    product = product_query.first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
     if product.seller_id != user.id:
@@ -852,7 +861,10 @@ def convert_to_3d(
             detail=f"Too many 3D conversion requests. Please wait {retry_after} seconds.",
         )
 
-    product = db.query(Product).filter(Product.id == product_id).first()
+    product_query = db.query(Product).filter(Product.id == product_id)
+    if not is_sqlite:
+        product_query = product_query.with_for_update()
+    product = product_query.first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
     if product.seller_id != user.id:

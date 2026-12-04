@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.config import settings
-from app.core.security import get_current_user, decode_session
+from app.core.security import get_current_user, decode_session, is_safe_image_url
 from app.core.rate_limit import rate_limit_dependency
 from app.core.websocket import manager
 from app.models.user import User
@@ -178,6 +178,9 @@ async def send_message(conversation_id: int, payload: MessageCreate, user: User 
     content = payload.content.strip().replace("\x00", "")
     if not content:
         raise HTTPException(status_code=400, detail="Message content cannot be blank")
+
+    if payload.image_url and not is_safe_image_url(payload.image_url):
+        raise HTTPException(status_code=400, detail="Untrusted image URL. Only uploaded campus images are permitted.")
 
     msg = Message(conversation_id=conversation_id, sender_id=user.id, content=content, image_url=payload.image_url)
     db.add(msg)

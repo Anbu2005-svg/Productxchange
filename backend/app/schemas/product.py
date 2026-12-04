@@ -3,7 +3,26 @@ import json
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.security import is_safe_image_url, sanitize_text
 from app.models.product import TransactionType, ProductStatus
+
+
+def _validate_image_angles_map(v: Optional[dict]) -> Optional[dict]:
+    if not v:
+        return v
+    valid_angles = {"front", "right", "back", "left", "top", "bottom"}
+    cleaned = {}
+    for k, url in v.items():
+        clean_k = str(k).strip().lower()
+        if clean_k not in valid_angles:
+            raise ValueError(f"Invalid 3D angle face '{clean_k}'")
+        if not isinstance(url, str):
+            raise ValueError("Angle URL must be a string")
+        u = url.strip()
+        if not is_safe_image_url(u):
+            raise ValueError(f"Untrusted image URL for angle '{clean_k}'")
+        cleaned[clean_k] = u
+    return cleaned
 
 
 class ProductCreate(BaseModel):
@@ -25,26 +44,13 @@ class ProductCreate(BaseModel):
     @classmethod
     def sanitize_strings(cls, v):
         if isinstance(v, str):
-            from app.core.security import sanitize_text
             return sanitize_text(v)
         return v
 
     @field_validator("image_angles")
     @classmethod
     def validate_image_angles(cls, v):
-        if not v:
-            return v
-        valid_angles = {"front", "right", "back", "left", "top", "bottom"}
-        for k, url in v.items():
-            clean_k = str(k).strip().lower()
-            if clean_k not in valid_angles:
-                raise ValueError(f"Invalid 3D angle face '{clean_k}'")
-            if not isinstance(url, str):
-                raise ValueError("Angle URL must be a string")
-            u = url.strip()
-            if not (u.startswith("/uploads/") or u.startswith("https://")):
-                raise ValueError(f"Untrusted image URL for angle '{clean_k}'")
-        return v
+        return _validate_image_angles_map(v)
 
 
 class ProductUpdate(BaseModel):
@@ -62,26 +68,13 @@ class ProductUpdate(BaseModel):
     @classmethod
     def sanitize_strings(cls, v):
         if isinstance(v, str):
-            from app.core.security import sanitize_text
             return sanitize_text(v)
         return v
 
     @field_validator("image_angles")
     @classmethod
     def validate_image_angles(cls, v):
-        if not v:
-            return v
-        valid_angles = {"front", "right", "back", "left", "top", "bottom"}
-        for k, url in v.items():
-            clean_k = str(k).strip().lower()
-            if clean_k not in valid_angles:
-                raise ValueError(f"Invalid 3D angle face '{clean_k}'")
-            if not isinstance(url, str):
-                raise ValueError("Angle URL must be a string")
-            u = url.strip()
-            if not (u.startswith("/uploads/") or u.startswith("https://")):
-                raise ValueError(f"Untrusted image URL for angle '{clean_k}'")
-        return v
+        return _validate_image_angles_map(v)
 
 
 

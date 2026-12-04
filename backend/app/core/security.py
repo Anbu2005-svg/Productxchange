@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+import hashlib
 import html
+import logging
 import re
 import secrets
 import time
@@ -30,6 +32,30 @@ except Exception:
 _local_revoked_tokens: dict[str, float] = {}
 _last_token_prune: float = 0.0
 MAX_REVOKED_TOKENS_SIZE = 50000
+_security_logger = logging.getLogger("productxchange.security")
+
+
+def _token_blacklist_id(token: str) -> str:
+    """Derives an irreversible SHA-256 digest so raw JWTs are never stored in Redis or memory."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def is_safe_image_url(url: str) -> bool:
+    """Allows only local /uploads/ filenames or configured Supabase Storage public object URLs."""
+    if not url or not isinstance(url, str) or len(url) > 512:
+        return False
+    u = url.strip()
+    if "\n" in u or "\r" in u or "\x00" in u:
+        return False
+    if u.startswith("/uploads/"):
+        filename = u[len("/uploads/"):]
+        return bool(re.match(r"^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$", filename))
+    if u.startswith("https://"):
+        if ".supabase.co/storage/v1/object/public/" in u or (
+            settings.SUPABASE_URL and u.startswith(f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/public/")
+        ):
+            return bool(re.search(r"\.(jpg|jpeg|png|webp)(\?.*)?$", u, re.IGNORECASE))
+    return False
 
 
 def _prune_expired_revoked_tokens(now: float):
@@ -52,39 +78,44 @@ def _prune_expired_revoked_tokens(now: float):
 
 
 def revoke_token(token: str):
-    """Blacklist an access token upon user logout."""
+    """Blacklist an access token digest upon user logout."""
     if not token:
         return
     now = time.time()
     ttl = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    token_id = _token_blacklist_id(token)
     if _redis_client:
         try:
-            _redis_client.setex(f"blacklist:{token}", ttl, "1")
+            _redis_client.setex(f"blacklist:{token_id}", ttl, "1")
             return
-        except Exception:
-            pass
+        except Exception as exc:
+            _security_logger.warning("Redis token revocation failed, storing locally: %s", type(exc).__name__)
     _prune_expired_revoked_tokens(now)
-    _local_revoked_tokens[token] = now + ttl
+    _local_revoked_tokens[token_id] = now + ttl
 
 
 def is_token_revoked(token: str) -> bool:
-    """Check if token is blacklisted."""
+    """Check if token digest is blacklisted; fail closed in production if active Redis fails."""
     if not token:
         return False
+    token_id = _token_blacklist_id(token)
     if _redis_client:
         try:
-            if _redis_client.get(f"blacklist:{token}"):
+            if _redis_client.get(f"blacklist:{token_id}"):
                 return True
-        except Exception:
-            pass
+        except Exception as exc:
+            _security_logger.error("Redis token blacklist check failed: %s", type(exc).__name__)
+            if settings.ENV.strip().lower() not in ("development", "dev", "test", "testing"):
+                return True
     now = time.time()
     _prune_expired_revoked_tokens(now)
-    expires_at = _local_revoked_tokens.get(token)
-    if expires_at is not None:
-        if now > expires_at:
-            _local_revoked_tokens.pop(token, None)
-            return False
-        return True
+    for key in (token_id, token):
+        expires_at = _local_revoked_tokens.get(key)
+        if expires_at is not None:
+            if now > expires_at:
+                _local_revoked_tokens.pop(key, None)
+                return False
+            return True
     return False
 
 

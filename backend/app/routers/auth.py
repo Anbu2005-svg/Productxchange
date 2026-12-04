@@ -366,9 +366,10 @@ def _verify_supabase_user_token(access_token: str) -> dict:
 @router.post("/register/send-link")
 def send_register_verification_link(payload: EmailLinkRequest, db: Session = Depends(get_db)):
     clean_email = payload.email.strip().lower()
+    generic_msg = "If this email is eligible, a verification link has been sent."
     existing = db.query(User).filter(func.lower(User.email) == clean_email).first()
     if existing:
-        return {"message": "If this email is eligible, a verification link has been sent."}
+        return {"message": generic_msg}
 
     otp_key = f"email_link:{clean_email}"
     _check_otp_cooldown(otp_key)
@@ -408,12 +409,17 @@ def send_register_verification_link(payload: EmailLinkRequest, db: Session = Dep
         detail = "Could not send verification link."
         try:
             err = resp.json()
-            detail = err.get("msg") or err.get("error_description") or err.get("message") or detail
+            msg = err.get("msg") or err.get("error_description") or err.get("message") or ""
+            # Avoid revealing whether an email already exists in Supabase Auth
+            if "already" in msg.lower() or "registered" in msg.lower() or "exists" in msg.lower():
+                return {"message": generic_msg}
+            if msg:
+                detail = msg
         except Exception:
             pass
         raise HTTPException(status_code=400, detail=detail)
 
-    return {"message": "Verification link sent to your email. Click it to continue creating your account."}
+    return {"message": generic_msg}
 
 
 @router.post("/supabase/verify-email-token")
@@ -481,9 +487,10 @@ def supabase_oauth_login(payload: SupabaseTokenRequest, response: Response, db: 
 @router.post("/register/send-otp")
 def send_register_email_otp(payload: EmailOTPRequest, db: Session = Depends(get_db)):
     clean_email = payload.email.strip().lower()
+    generic_msg = "If this email is eligible, a 6-digit verification code has been sent."
     existing = db.query(User).filter(func.lower(User.email) == clean_email).first()
     if existing:
-        return {"message": "If this email is eligible, a 6-digit verification code has been sent."}
+        return {"message": generic_msg}
 
     otp_key = f"email:{clean_email}"
     _check_otp_cooldown(otp_key)
@@ -505,7 +512,7 @@ def send_register_email_otp(payload: EmailOTPRequest, db: Session = Depends(get_
             detail="Could not send verification email right now. Please try again later.",
         )
 
-    resp: dict[str, str] = {"message": "Verification code sent to your email."}
+    resp: dict[str, str] = {"message": generic_msg}
     if settings.ENV != "production" and not is_email_configured():
         resp["dev_otp"] = otp
     return resp
