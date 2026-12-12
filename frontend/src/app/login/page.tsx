@@ -234,7 +234,7 @@ function LoginForm() {
                       setError(null);
                       setSuccessMsg(null);
                     }}
-                    className="text-xs font-medium text-primary hover:underline"
+                    className="inline-flex min-h-[28px] items-center px-1 text-xs font-medium text-primary hover:underline"
                   >
                     Forgot password?
                   </button>
@@ -253,7 +253,7 @@ function LoginForm() {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-2.5 text-text-tertiary hover:text-text"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-sm text-text-tertiary hover:text-text"
                     aria-label={showPassword ? "Hide password" : "Show password"}
                   >
                     {showPassword ? (

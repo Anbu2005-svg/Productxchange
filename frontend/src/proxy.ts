@@ -13,6 +13,7 @@ export function proxy(request: NextRequest) {
     pathname.startsWith("/uploads") ||
     pathname.startsWith("/icons") ||
     pathname === "/favicon.ico" ||
+    pathname === "/robots.txt" ||
     pathname === "/manifest.json" ||
     pathname === "/offline.html" ||
     pathname === "/sw.js"

@@ -87,7 +87,7 @@ export default function PushNotificationBanner({ embedded = false }: { embedded?
     localStorage.setItem("px_push_dismissed", "true");
   }
 
-  if (!embedded && (pathname === "/saved" || dismissed)) return null;
+  if (!embedded && (pathname === "/saved" || pathname === "/login" || pathname === "/register" || dismissed)) return null;
   if (embedded && (permission === "denied" || permission === "unsupported")) {
     return <p className="mt-2 text-xs text-text-secondary">{permission === "denied"
       ? "To receive device alerts, allow notifications in this browser’s site settings."
@@ -140,7 +140,7 @@ export default function PushNotificationBanner({ embedded = false }: { embedded?
         {!embedded && <button
           type="button"
           onClick={handleDismiss}
-          className="rounded p-1 text-text-tertiary transition-colors hover:bg-surface hover:text-text"
+          className="inline-flex h-7 w-7 items-center justify-center rounded text-text-tertiary transition-colors hover:bg-surface hover:text-text"
           aria-label="Dismiss notification banner"
         >
           <X className="h-3.5 w-3.5" />

@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /login
+Allow: /register
+Disallow: /admin
+Disallow: /deals
+Disallow: /chat
+Disallow: /profile
+Disallow: /saved
+Disallow: /listings/

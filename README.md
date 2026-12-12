@@ -18,7 +18,7 @@
 ### Existing marketplace features
 
 - **Deals** reserve an available listing atomically and cancel competing negotiations. Repeating confirmation, completion, or owner return leaves the result intact. PostgreSQL enforces one confirmed deal per listing with a partial unique index.
-- **Accounts** use the server-set HttpOnly cookie with Bearer fallback for cross-origin sessions, cold-start login retry, and immediate client-side token/cache clearing on logout. Email verification relies exclusively on Supabase Auth (2 emails/hour on free tier; custom SMTP removed), enforcing email confirmation checks on Supabase tokens and keeping temporary signup passwords in `sessionStorage` rather than `localStorage`.
+- **Accounts** use the server-set HttpOnly cookie with Bearer fallback for cross-origin sessions, cold-start login retry, and immediate client-side token/cache clearing on logout. Email verification relies exclusively on Supabase Auth (2 emails/hour on free tier; custom SMTP removed), enforcing email confirmation checks on Supabase tokens and keeping temporary signup passwords in `sessionStorage` rather than `localStorage`. Auth pages enforce accessible touch targets (`≥ 24px`), omit the top push prompt banner to prevent layout shifts, and expose `robots.txt` directly through `proxy.ts`.
 - **Security hardening** includes strict non-dev `JWT_SECRET` enforcement, `Content-Security-Policy` and `HSTS` headers on the frontend, `Origin` validation in the WebSocket `ConnectionManager`, `Referer`/origin CSRF checks, rightmost-untrusted `X-Forwarded-For` rate-limit IP extraction, relative-link validation on notifications, shared safe image URL validation (`/uploads/` or configured Supabase public storage URLs) in REST chat and listing `image_angles` (with JSON serialization on `PATCH` updates), anti-enumeration generic responses on `/auth/register/send-link` and `/auth/register/send-otp`, SHA-256 token blacklist keys with fail-closed production Redis checks, and PostgreSQL `with_for_update()` row locking for active listing caps, product/image upload mutations, and review rating aggregation.
 - **Listings** leave discovery after 30 days and stop accepting new offers until the owner renews. A reminder appears in the notification bell within seven days of expiry. On the listing page, **Renew listing** starts a new 30-day window and follows the existing 24-hour cooldown. Existing negotiations can still be completed.
 - **Rentals** get a reminder within two days of their current due date. The renter can request more days and the owner can approve or decline. The owner confirms receipt before relisting. If the listing expired during the rental, the return starts a new 30-day window. Each participant can store one private JPEG of up to 2 MB and file a dispute for moderation.
@@ -518,6 +518,7 @@ productxchange/
 │   ├── public/
 │   │   ├── icons/            # High-resolution PWA icons (192px, 512px, maskable, apple)
 │   │   ├── manifest.json     # W3C Progressive Web App manifest
+│   │   ├── robots.txt        # Crawler allow/disallow rules for public vs. auth routes
 │   │   ├── sw.js             # Service Worker v4 (px-pwa-v4 caching, offline fallback, push)
 │   │   └── offline.html      # Standalone branded offline experience
 │   ├── src/
