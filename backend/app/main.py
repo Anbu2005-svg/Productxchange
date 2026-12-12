@@ -36,7 +36,14 @@ async def lifespan(app):
         manager.loop = None
 
 
-app = FastAPI(title=settings.PROJECT_NAME, lifespan=lifespan)
+_is_dev_env = settings.ENV.strip().lower() in ("development", "dev", "test", "testing")
+app = FastAPI(
+    title=settings.PROJECT_NAME,
+    lifespan=lifespan,
+    docs_url="/docs" if _is_dev_env else None,
+    redoc_url="/redoc" if _is_dev_env else None,
+    openapi_url="/openapi.json" if _is_dev_env else None,
+)
 
 
 @app.middleware("http")
@@ -62,7 +69,39 @@ async def check_request_origin(request: Request, call_next):
     return await call_next(request)
 
 
-# 1. Security Headers Middleware (OWASP recommended)
+# Rate Limiting Middleware for Sensitive Routes
+RATE_LIMIT_RULES = {
+    "/auth/register/send-link": (5, 60), # 5 Supabase verification links / minute per IP
+    "/auth/register/send-otp": (5, 60),  # 5 email verification codes / minute per IP
+    "/auth/supabase": (15, 60),          # 15 Supabase token verifications / minute per IP
+    "/auth/register": (10, 60),          # 10 registrations / minute per IP
+    "/auth/login": (25, 60),          # 25 login requests / minute per IP
+    "/auth/otp/request": (5, 60),     # 5 OTP requests / minute per IP (prevents SMS toll fraud)
+    "/auth/users/": (30, 60),         # 30 profile lookups / minute per IP (anti-scraping)
+    "/ai/suggest-listing": (20, 60),  # 20 AI suggestions / minute per IP
+    "/reports": (10, 60),             # 10 reports / minute per IP (prevents moderation spam)
+    "/chat/conversations": (60, 60),  # 60 chat requests / minute per IP (anti-polling-DDoS)
+    "/analytics/sustainability": (20, 60),  # 20 sustainability queries / minute per IP (anti-algorithmic-DoS)
+}
+
+@app.middleware("http")
+async def rate_limiting_middleware(request: Request, call_next):
+    path = request.url.path
+    for prefix, (max_reqs, window) in RATE_LIMIT_RULES.items():
+        if path.startswith(prefix):
+            client_ip = get_client_ip(request)
+            key = f"rl:{prefix}:{client_ip}"
+            allowed, retry_after = check_rate_limit(key, max_reqs, window)
+            if not allowed:
+                return PlainTextResponse(
+                    content=f"Too many requests. Please slow down and try again in {retry_after} seconds.",
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                )
+    return await call_next(request)
+
+
+# Security Headers Middleware (registered after rate limiter so 429/403 responses receive headers too)
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response: Response = await call_next(request)
@@ -102,38 +141,6 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
-# 2. Rate Limiting Middleware for Sensitive Routes
-RATE_LIMIT_RULES = {
-    "/auth/register/send-link": (5, 60), # 5 Supabase verification links / minute per IP
-    "/auth/register/send-otp": (5, 60),  # 5 email verification codes / minute per IP
-    "/auth/supabase": (15, 60),          # 15 Supabase token verifications / minute per IP
-    "/auth/register": (10, 60),          # 10 registrations / minute per IP
-    "/auth/login": (25, 60),          # 25 login requests / minute per IP
-    "/auth/otp/request": (5, 60),     # 5 OTP requests / minute per IP (prevents SMS toll fraud)
-    "/auth/users/": (30, 60),         # 30 profile lookups / minute per IP (anti-scraping)
-    "/ai/suggest-listing": (20, 60),  # 20 AI suggestions / minute per IP
-    "/reports": (10, 60),             # 10 reports / minute per IP (prevents moderation spam)
-    "/chat/conversations": (60, 60),  # 60 chat requests / minute per IP (anti-polling-DDoS)
-    "/analytics/sustainability": (20, 60),  # 20 sustainability queries / minute per IP (anti-algorithmic-DoS)
-}
-
-@app.middleware("http")
-async def rate_limiting_middleware(request: Request, call_next):
-    path = request.url.path
-    for prefix, (max_reqs, window) in RATE_LIMIT_RULES.items():
-        if path.startswith(prefix):
-            client_ip = get_client_ip(request)
-            key = f"rl:{prefix}:{client_ip}"
-            allowed, retry_after = check_rate_limit(key, max_reqs, window)
-            if not allowed:
-                return PlainTextResponse(
-                    content=f"Too many requests. Please slow down and try again in {retry_after} seconds.",
-                    status_code=429,
-                    headers={"Retry-After": str(retry_after)},
-                )
-    return await call_next(request)
-
-
 # 3. Structured Logging Middleware
 app.add_middleware(StructuredLoggingMiddleware)
 
@@ -154,7 +161,7 @@ ALLOWED_STATIC_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".glb", ".gltf"}
 class SecureStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope):
         ext = os.path.splitext(path)[1].lower()
-        if ext and ext not in ALLOWED_STATIC_EXTENSIONS:
+        if ext not in ALLOWED_STATIC_EXTENSIONS:
             return PlainTextResponse("Forbidden: file type not permitted", status_code=403)
         return await super().get_response(path, scope)
 

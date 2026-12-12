@@ -51,10 +51,16 @@ def is_safe_image_url(url: str) -> bool:
         filename = u[len("/uploads/"):]
         return bool(re.match(r"^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$", filename))
     if u.startswith("https://"):
-        if ".supabase.co/storage/v1/object/public/" in u or (
-            settings.SUPABASE_URL and u.startswith(f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/public/")
-        ):
-            return bool(re.search(r"\.(jpg|jpeg|png|webp)(\?.*)?$", u, re.IGNORECASE))
+        from urllib.parse import urlparse
+        parsed = urlparse(u)
+        hostname = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+        configured_host = (urlparse(settings.SUPABASE_URL).hostname or "").lower() if settings.SUPABASE_URL else ""
+        is_supabase_host = bool(hostname) and (
+            hostname.endswith(".supabase.co") or (configured_host and hostname == configured_host)
+        )
+        if is_supabase_host and path.startswith("/storage/v1/object/public/"):
+            return bool(re.search(r"\.(jpg|jpeg|png|webp)$", path, re.IGNORECASE))
     return False
 
 

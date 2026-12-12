@@ -64,8 +64,9 @@ def list_users(
 ):
     query = db.query(User)
     if q and q.strip():
-        safe_q = f"%{q.strip()}%"
-        query = query.filter(or_(User.email.ilike(safe_q), User.full_name.ilike(safe_q), User.college.ilike(safe_q)))
+        escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        safe_q = f"%{escaped}%"
+        query = query.filter(or_(User.email.ilike(safe_q, escape="\\"), User.full_name.ilike(safe_q, escape="\\"), User.college.ilike(safe_q, escape="\\")))
     if blocked is not None:
         query = query.filter(User.is_blocked_flag == blocked)
 

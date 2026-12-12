@@ -529,11 +529,11 @@ def get_saved_products(
         response.headers["X-Total-Count"] = "0"
         return []
 
-    products = (
+    saved_query = (
         db.query(Product)
         .filter(Product.id.in_(product_ids), Product.status != ProductStatus.REMOVED)
-        .all()
     )
+    products = _apply_blocked_filters(saved_query, user, db).all()
     prod_map = {p.id: p for p in products}
 
     results = []

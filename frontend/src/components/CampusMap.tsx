@@ -115,12 +115,18 @@ export default function CampusMap({
           if (!product.latitude || !product.longitude) return;
 
           const isSelected = selectedProductId === product.id;
-          const priceDisplay =
+          const rawPriceDisplay =
             product.transaction_type === "DONATE"
               ? "FREE"
               : product.price != null
               ? `₹${product.price}`
               : product.transaction_type;
+          const priceDisplay = String(rawPriceDisplay)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
 
           const markerHtml = `
             <div style="

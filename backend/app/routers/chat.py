@@ -268,6 +268,8 @@ async def websocket_chat(
     recent_msg_count = 0
     last_typing_time = 0.0
     last_call_offer_time = 0.0
+    last_signal_window = 0.0
+    recent_signal_count = 0
 
     db.rollback()
     try:
@@ -312,20 +314,30 @@ async def websocket_chat(
                 continue
 
             if data.get("type") == "webrtc_signal":
+                now = time.time()
+                if now - last_signal_window < 1.0:
+                    recent_signal_count += 1
+                    if recent_signal_count > 30:
+                        continue
+                else:
+                    recent_signal_count = 1
+                    last_signal_window = now
                 signal = data.get("signal")
                 if signal not in ("offer", "ringing", "check-ringing", "answer", "ice-candidate", "hangup", "decline"):
                     continue
                 if _blocked_between(db, user_id, other_id):
                     await websocket.close(code=1008)
                     break
+                if len(raw) > 16384:
+                    continue
                 forward_payload = {
                     "type": "webrtc_signal",
                     "sender_id": user_id,
                     "signal": signal,
                 }
-                if "sdp" in data:
+                if "sdp" in data and isinstance(data["sdp"], dict):
                     forward_payload["sdp"] = data["sdp"]
-                if "candidate" in data:
+                if "candidate" in data and isinstance(data["candidate"], dict):
                     forward_payload["candidate"] = data["candidate"]
                 if isinstance(data.get("call_id"), str) and len(data["call_id"]) <= 64:
                     forward_payload["call_id"] = data["call_id"]

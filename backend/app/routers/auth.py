@@ -318,8 +318,10 @@ def _get_safe_redirect_url(redirect_to: Optional[str], fallback_path: str) -> st
     try:
         parsed = urlparse(redirect_to)
         candidate_origin = f"{parsed.scheme}://{parsed.netloc}"
-        allowed_origins = set(settings.CORS_ORIGINS) | {"http://localhost:3000", "http://127.0.0.1:3000"}
-        if candidate_origin in allowed_origins:
+        allowed_origins = {o.rstrip("/") for o in settings.CORS_ORIGINS}
+        if settings.ENV.strip().lower() in ("development", "dev", "test", "testing"):
+            allowed_origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
+        if candidate_origin.rstrip("/") in allowed_origins:
             return redirect_to
     except Exception:
         pass
@@ -563,11 +565,22 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
         email_verified = True
         verification_method = "college_email" if clean_email.endswith((".edu", ".ac.in")) else "email_otp"
 
+    clean_phone = _normalize_phone(payload.phone) if payload.phone else None
+    if payload.phone and (not clean_phone or len(clean_phone) < 10 or len(clean_phone) > 15):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid phone number format. Please provide a valid 10-15 digit phone number.",
+        )
+    if clean_phone:
+        existing_phone = db.query(User).filter(User.phone == clean_phone).first()
+        if existing_phone:
+            raise HTTPException(status_code=400, detail="Registration failed. Please try a different phone or email.")
+
     user = User(
         email=clean_email,
         password_hash=hash_password(payload.password),
         full_name=payload.full_name,
-        phone=payload.phone,
+        phone=clean_phone,
         college=payload.college,
         is_verified=email_verified,
         verification_method=verification_method,
@@ -787,8 +800,12 @@ def upload_avatar(file: UploadFile = File(...), user: User = Depends(get_current
             f.write(content)
         url = f"/uploads/{key}"
 
+    old_avatar_url = user.avatar_url
     user.avatar_url = url
     db.commit()
+    if old_avatar_url and old_avatar_url != url:
+        from app.routers.products import _delete_storage_file
+        _delete_storage_file(old_avatar_url)
     return {"avatar_url": url}
 
 
@@ -903,6 +920,12 @@ def forgot_password(request: Request, payload: ForgotPasswordRequest, db: Sessio
         )
 
     clean_email = payload.email.strip().lower()
+    email_allowed, email_retry = check_rate_limit(f"forgot_pw_email:{clean_email}", 5, 600)
+    if not email_allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many password reset requests. Please try again in {email_retry} seconds.",
+        )
     user = db.query(User).filter(func.lower(User.email) == clean_email).first()
     # Anti-enumeration: return standard response even if email is not found
     if not user:

@@ -285,6 +285,12 @@ def subscribe_push(
     db: Session = Depends(get_db),
 ):
     """Registers or updates a browser Web Push subscription for the authenticated student."""
+    allowed, retry_after = check_rate_limit(f"push_sub:{user.id}", 15, 60)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many push subscription updates. Please wait {retry_after} seconds.",
+        )
     if not payload.endpoint:
         raise HTTPException(status_code=400, detail="Missing subscription endpoint")
 
@@ -303,6 +309,8 @@ def subscribe_push(
         subs[existing_idx] = payload.model_dump()
     else:
         subs.append(payload.model_dump())
+        if len(subs) > 10:
+            del subs[:-10]
 
     # Bound in-memory cache size to prevent memory leaks under massive scale
     if len(_push_subscriptions) > MAX_PUSH_CACHE_USERS:
@@ -335,6 +343,15 @@ def subscribe_push(
                 """),
                 {"user_id": user.id, "endpoint": payload.endpoint, "p256dh": payload.p256dh, "auth": payload.auth},
             )
+        from app.models.notification import PushSubscription
+        user_subs = (
+            db.query(PushSubscription)
+            .filter(PushSubscription.user_id == user.id)
+            .order_by(PushSubscription.id.desc())
+            .all()
+        )
+        for stale_sub in user_subs[10:]:
+            db.delete(stale_sub)
         db.commit()
     except Exception as exc:
         db.rollback()

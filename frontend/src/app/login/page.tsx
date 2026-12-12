@@ -451,8 +451,10 @@ export default function LoginPage() {
   return (
     <Suspense
       fallback={
-        <div className="mx-auto max-w-md py-16 text-center text-xs text-text-secondary">
-          Loading sign in...
+        <div className="mx-auto flex min-h-[70vh] max-w-md flex-col justify-center py-8">
+          <div className="rounded-lg border border-border bg-surface p-6 sm:p-8 shadow-xs min-h-[430px] flex items-center justify-center text-xs text-text-secondary">
+            Loading sign in...
+          </div>
         </div>
       }
     >
