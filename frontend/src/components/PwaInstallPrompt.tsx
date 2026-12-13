@@ -104,9 +104,9 @@ export default function PwaInstallPrompt() {
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <h4 className="truncate text-xs font-semibold text-text">
+              <p className="truncate text-xs font-semibold text-text">
                 Install ProductXchange
-              </h4>
+              </p>
               <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-text-tertiary border border-border">
                 PWA
               </span>
@@ -118,7 +118,7 @@ export default function PwaInstallPrompt() {
 
           <button
             onClick={handleDismiss}
-            className="rounded p-1 text-text-tertiary hover:text-text"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-tertiary hover:text-text"
             aria-label="Dismiss installation prompt"
           >
             <X className="h-3.5 w-3.5" />
@@ -155,14 +155,14 @@ export default function PwaInstallPrompt() {
           >
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-semibold text-text">
+                <p className="text-sm font-semibold text-text">
                   Install on iOS Safari
-                </h3>
+                </p>
                 <p className="text-xs text-text-secondary">Two-step home screen setup</p>
               </div>
               <button
                 onClick={() => setShowIosInstructions(false)}
-                className="rounded p-1 text-text-tertiary hover:text-text"
+                className="inline-flex h-7 w-7 items-center justify-center rounded text-text-tertiary hover:text-text"
                 aria-label="Close"
               >
                 <X className="h-4 w-4" />

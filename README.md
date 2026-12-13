@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **200 / 200 Automated Tests Passing (100% Pass Rate across 24 Modules)** • **13 / 13 Next.js Routes & Edge Middleware Compiled** • **CI/CD Pipeline 100% Green**
+> **Status:** Production-Ready PWA & Enterprise API • **220 Automated Tests across 27 Modules (`219 passed, 1 skipped` without PG)** • **13 / 13 Next.js Routes & Proxy Middleware Compiled** • **CI/CD Pipeline Green**
 
 ---
 
@@ -18,7 +18,7 @@
 ### Existing marketplace features
 
 - **Deals** reserve an available listing atomically and cancel competing negotiations. Repeating confirmation, completion, or owner return leaves the result intact. PostgreSQL enforces one confirmed deal per listing with a partial unique index.
-- **Accounts** use the server-set HttpOnly cookie with Bearer fallback for cross-origin sessions, cold-start login retry, and immediate client-side token/cache clearing on logout. Email verification relies exclusively on Supabase Auth (2 emails/hour on free tier; custom SMTP removed), enforcing email confirmation checks on Supabase tokens and keeping temporary signup passwords in `sessionStorage` rather than `localStorage`. Auth pages enforce accessible touch targets (`≥ 24px`), omit the top push prompt banner to prevent layout shifts, and expose `robots.txt` directly through `proxy.ts`.
+- **Accounts** use the server-set HttpOnly cookie with Bearer fallback for cross-origin sessions, cold-start login retry, and immediate client-side token/cache clearing on logout. Email verification relies exclusively on Supabase Auth (2 emails/hour on free tier; custom SMTP removed), enforcing email confirmation checks on Supabase tokens and keeping temporary signup passwords in `sessionStorage` rather than `localStorage`. Auth pages enforce accessible touch targets (`≥ 24px`), omit the top push prompt banner and match `<Suspense>` skeleton dimensions (`CLS: 0.00`), avoid heading-level skips in `PwaInstallPrompt`, and expose `robots.txt` directly through `proxy.ts`.
 - **Security hardening** includes strict non-dev `JWT_SECRET` enforcement, disabled `/docs`/`/redoc`/`/openapi.json` endpoints outside development, `Content-Security-Policy` and `HSTS` headers on all responses (including `429`/`403` rate-limit/origin rejections), `Origin` validation in the WebSocket `ConnectionManager`, `Referer`/origin CSRF checks, rightmost-untrusted `X-Forwarded-For` rate-limit IP extraction, relative-link validation on notifications, strict Supabase hostname checks in `is_safe_image_url`, extensionless upload blocking in `SecureStaticFiles`, blocked-seller filtering on `/products/saved`, SQL LIKE wildcard escaping in admin user search, per-user push subscription caps, per-email password-reset throttling, WebRTC signaling frame rate/size limits, phone normalization/deduplication on registration with old avatar cleanup on re-upload, escaped Leaflet pin HTML, anti-enumeration generic responses on `/auth/register/send-link` and `/auth/register/send-otp`, SHA-256 token blacklist keys with fail-closed production Redis checks, and PostgreSQL `with_for_update()` row locking for active listing caps, product/image upload mutations, and review rating aggregation.
 - **Listings** leave discovery after 30 days and stop accepting new offers until the owner renews. A reminder appears in the notification bell within seven days of expiry. On the listing page, **Renew listing** starts a new 30-day window and follows the existing 24-hour cooldown. Existing negotiations can still be completed.
 - **Rentals** get a reminder within two days of their current due date. The renter can request more days and the owner can approve or decline. The owner confirms receipt before relisting. If the listing expired during the rental, the return starts a new 30-day window. Each participant can store one private JPEG of up to 2 MB and file a dispute for moderation.
@@ -426,7 +426,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **200 automated tests across 24 test modules** with a **100% pass rate (0 failures)**:
+The project is backed by **220 automated tests across 27 test modules** (`219 passed, 1 skipped` locally without a disposable PostgreSQL/PostGIS database):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -454,7 +454,10 @@ The project is backed by **200 automated tests across 24 test modules** with a *
 | 22 | `test_new_features.py` | 10 | Edge condition handling for new platform capabilities |
 | 23 | `test_health.py` | 1 | API health check and operational status endpoint |
 | 24 | `test_scalable_features.py` | 5 | Barcode/ISBN scanner contracts, UPI URI deep-link parameters, QR matrix integrity, async Web Push dispatch, and SSRF domain allowlists |
-| | **Total Passing Tests** | **200** | **100% Pass Rate across all 24 test modules** |
+| 25 | `test_marketplace_reliability.py` | 7 | Atomic deal confirmation concurrency (PG), listing renewal cooldowns, rental return/extension/disputes, session revocation |
+| 26 | `test_search_alerts.py` | 4 | Saved-search alert matching, filter criteria enforcement, deduplication, and notification preferences |
+| 27 | `test_calls_and_email_links.py` | 3 | WebRTC late-join call ringing replay, call notifications, and `PUBLIC_FRONTEND_URL` destination links |
+| | **Total Tests** | **220** | **27 test modules (`219 passed, 1 PG-only skipped` locally)** |
 
 ---
 
@@ -467,9 +470,9 @@ ProductXchange Architecture
 │   ├── Tailwind CSS + CSS Variable Design Tokens (Light/Dark Mode)
 │   ├── 9 Shared UI Primitives (Button, Input, Select, Badge, Card, Modal, Tabs...)
 │   ├── Live WebRTC Barcode/ISBN Scanner + OpenLibrary API (isbn.ts)
-│   ├── Direct NPCI UPI Intent + On-Screen Dynamic SVG QR Code (upi.ts, qr.ts)
-│   ├── Strict Login-First Edge Middleware (middleware.ts)
-│   ├── Service Worker v2 (Offline Caching & Push Notifications)
+│   │   ├── Direct NPCI UPI Intent + Dynamic Vector QR Code (`qrcode`, `upi.ts`)
+│   │   ├── Strict Login-First Proxy Middleware (`proxy.ts`)
+│   │   ├── Service Worker v4 (`px-pwa-v4` Offline Caching & Push Notifications)
 │   └── Mobile Navigation & PWA Install Prompt (iOS & Android)
 │
 ├── API Tier (Backend Gateway)
@@ -487,9 +490,9 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 200 Automated Unit, Integration & Adversarial Pytest Tests (24 Modules)
-    ├── Hacker Penetration Verification Suite
-    └── Strict Defensive HTTP Security Headers
+    ├── 220 Automated Unit, Integration & Adversarial Pytest Tests (27 Modules; 219 pass + 1 PG-only skip locally)
+    ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
+    └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
 
 ---
@@ -511,7 +514,7 @@ productxchange/
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 24 automated pytest modules (200 passing tests)
+│   ├── tests/                # 27 automated pytest modules (220 tests)
 │   ├── requirements.txt      # Python dependencies
 │   └── seed_demo.py          # Demo data generator for local testing
 ├── frontend/

@@ -61,6 +61,5 @@ Thumbs.db
 .agents/
 .ruff_cache/
 skills-lock.json
-skills-lock.json
-skills-lock.json
+output/
 
