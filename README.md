@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **220 Automated Tests across 27 Modules (`219 passed, 1 skipped` without PG)** • **13 / 13 Next.js Routes & Proxy Middleware Compiled** • **CI/CD Pipeline Green**
+> **Status:** Production-Ready PWA & Enterprise API • **223 Automated Tests across 28 Modules (`222 passed, 1 skipped` without PG)** • **14 App Routes & Proxy Middleware Compiled** • **CI/CD Pipeline Green**
 
 ---
 
@@ -31,6 +31,13 @@
 With Node.js 24, run npm ci and npm run build from frontend. Run python -m pytest -q from backend with a disposable local database. CI also exercises competing confirmations against PostgreSQL and restores a database dump into a separate database. Set PX_TEST_POSTGRES=1 and DATABASE_URL for the PostgreSQL concurrency test when a disposable PostgreSQL/PostGIS instance is available.
 
 Local verification covered the production build, Chromium login and cookie-based WebSockets, and the backend flows for reservations, listing renewal, rentals, and sessions. Alembic SQL was executed in a local PGlite/PostGIS database, including a backup and restore rehearsal. Web Push encryption was checked without contacting a delivery provider, and cross-worker routing was checked with a test relay. Native PostgreSQL concurrency still requires a PostgreSQL service, and browser push delivery requires VAPID credentials and a live browser subscription.
+
+### Performance, N+1 Query & Real-Time Speed Optimization Update
+
+- **Product & Deal Batch Loading (Zero N+1 Queries)**: Added `_fetch_product_batch_context()` and `joinedload(Product.seller)` in [products.py](backend/app/routers/products.py) so `list_products`, `nearby_products`, `recommended_products`, and `get_saved_products` resolve seller details, watchlist flags, and confirmed-buyer states in batched `IN` queries instead of `40+` per-item SQL lookups. Added `joinedload` / `selectinload` eager loading on `my_transactions()` in [transactions.py](backend/app/routers/transactions.py) and skipped redundant `COUNT(*)` queries on single-page results.
+- **Fast Batched Chat Inbox (`/chat/inbox`)**: Added `GET /chat/inbox` in [chat.py](backend/app/routers/chat.py) and updated [chat/page.tsx](frontend/src/app/chat/page.tsx) to fetch conversations, real counterparty names, last message previews, and per-thread unread counts in one batched call — fixing both the `N+1` message-fetch loop and the bug where opening `/chat` silently marked unread messages as read.
+- **Zero-Stall WebSocket Fallback Without Redis**: Updated `ConnectionManager` in [websocket.py](backend/app/core/websocket.py) with `_redis_backoff_until` so single-worker/no-Redis environments skip `redis.publish(...)` immediately with `0ms` latency instead of waiting on TCP socket timeouts per chat message, typing event, or WebRTC signal.
+- **Frontend API Deduplication & Instant Feed Loading**: Added shared in-flight request deduplication and short-TTL caching (`getCurrentUserCached()`, `getUnreadChatCount()`, `getCampuses()`) in [api.ts](frontend/src/lib/api.ts) shared across [Navbar.tsx](frontend/src/components/Navbar.tsx) and [MobileBottomNav.tsx](frontend/src/components/MobileBottomNav.tsx); removed the 250ms initial mount/chip delay and duplicate geolocation re-fetch on [page.tsx](frontend/src/app/page.tsx); parallelized initial loads via `Promise.all` on [deals/page.tsx](frontend/src/app/deals/page.tsx) and [chat/[id]/page.tsx](frontend/src/app/chat/%5Bid%5D/page.tsx); and enabled `decoding="async"` on [ProductCard.tsx](frontend/src/components/ProductCard.tsx) images.
 
 ## Executive Summary & Abstract
 
@@ -113,6 +120,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **25** | *"ok now push everything whatever we have done upto now on github repo... push it with the name UI changes"* | Staged all 45 redesigned components and stylesheets, committed with message `UI changes`, and synchronized both `main` and `ui-changes` branches to GitHub remote. | Remote Git Push Complete |
 | **26** | *"ok built first three features(the top3 highly scalable)... built the feature step by step and with care with proper and structured code... update the readme"* | Implemented the Top 3 Scalable Features without altering business logic or database schemas: (1) Client-side Live WebRTC Barcode/ISBN Scanner (`BarcodeScannerModal.tsx`, `isbn.ts`), (2) Direct NPCI UPI Intent & SVG QR code (`UpiPaymentModal.tsx`, `upi.ts`, `qr.ts`), and (3) Asynchronous non-blocking Web Push Notification dispatch service (`push_service.py`) with SSRF filtering. | **200 / 200 Tests Passing** across 24 modules • **13 / 13 Routes Compiled** |
 | **27** | *"why it is showing like this now failed and stuff at all?"* & *"once check all the codes and run it for me and give me the steps to check each & every feature"* | Diagnosed GitHub Actions workflow failures: made AWS deploy workflow manual (`workflow_dispatch`), created `ruff.toml` to fix 397 linter errors, made Alembic spatial GiST indexes idempotent (`CREATE INDEX IF NOT EXISTS`), and fixed relative path resolution in tests. **GitHub CI is now 100% Green**; frontend & backend running on ports 3000 & 8000; created complete step-by-step feature testing guide. | **CI 100% Green** • **200 / 200 Tests Passing** |
+| **28** | *"check the codebase clearly and change if something fishy... mainly to improve the speed of the website and mention in readme"* | Eliminated N+1 SQL queries in product feeds (`_fetch_product_batch_context`, `joinedload`) and transactions (`my_transactions` eager loading); added batched `/chat/inbox` preserving unread state; added WebSocket Redis backoff skipping 1s timeouts when Redis is down; added client in-flight/TTL deduplication (`api.ts`), parallelized `/deals` & `/chat/[id]` loads, removed 250ms feed delay and duplicate GPS re-fetch; added `test_performance_and_inbox.py`. | **223 Tests across 28 Modules (`222 passed, 1 PG-only skipped`)** • **Next.js 16 Build Clean** |
 
 ---
 
@@ -426,7 +434,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **220 automated tests across 27 test modules** (`219 passed, 1 skipped` locally without a disposable PostgreSQL/PostGIS database):
+The project is backed by **223 automated tests across 28 test modules** (`222 passed, 1 skipped` locally without a disposable PostgreSQL/PostGIS database):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -457,7 +465,8 @@ The project is backed by **220 automated tests across 27 test modules** (`219 pa
 | 25 | `test_marketplace_reliability.py` | 7 | Atomic deal confirmation concurrency (PG), listing renewal cooldowns, rental return/extension/disputes, session revocation |
 | 26 | `test_search_alerts.py` | 4 | Saved-search alert matching, filter criteria enforcement, deduplication, and notification preferences |
 | 27 | `test_calls_and_email_links.py` | 3 | WebRTC late-join call ringing replay, call notifications, and `PUBLIC_FRONTEND_URL` destination links |
-| | **Total Tests** | **220** | **27 test modules (`219 passed, 1 PG-only skipped` locally)** |
+| 28 | `test_performance_and_inbox.py` | 3 | Batched `/chat/inbox` unread preservation & metadata, product batch pickup/deal checks, and WebSocket Redis backoff skipping |
+| | **Total Tests** | **223** | **28 test modules (`222 passed, 1 PG-only skipped` locally)** |
 
 ---
 
@@ -490,7 +499,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 220 Automated Unit, Integration & Adversarial Pytest Tests (27 Modules; 219 pass + 1 PG-only skip locally)
+    ├── 223 Automated Unit, Integration & Adversarial Pytest Tests (28 Modules; 222 pass + 1 PG-only skip locally)
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -514,7 +523,7 @@ productxchange/
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 27 automated pytest modules (220 tests)
+│   ├── tests/                # 28 automated pytest modules (223 tests)
 │   ├── requirements.txt      # Python dependencies
 │   └── seed_demo.py          # Demo data generator for local testing
 ├── frontend/
@@ -533,7 +542,7 @@ productxchange/
 │   ├── package.json          # Node dependencies and scripts
 │   └── tailwind.config.js    # Design system configuration
 ├── ruff.toml                 # Ruff code formatting & linting configuration
-├── PROGRESS.md               # 25-step chronological implementation progress log
+├── PROGRESS.md               # 26-step chronological implementation progress log
 └── README.md                 # Master project documentation & testing guide
 ```
 
