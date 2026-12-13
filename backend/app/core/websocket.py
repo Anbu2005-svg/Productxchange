@@ -1,6 +1,7 @@
 from typing import Dict, Set, Any
 import asyncio
 import json
+import time
 from uuid import uuid4
 
 from redis.asyncio import Redis
@@ -19,6 +20,7 @@ class ConnectionManager:
         self.worker_id = uuid4().hex
         self.loop = None
         self.redis = None
+        self._redis_backoff_until: float = 0.0
         # Maps conversation_id -> set of active WebSockets
         self.chat_connections: Dict[int, Set[WebSocket]] = {}
         # Maps user_id -> set of active notification WebSockets
@@ -27,11 +29,14 @@ class ConnectionManager:
     async def listen(self):
         redis = Redis.from_url(settings.REDIS_URL, socket_connect_timeout=1, socket_timeout=2)
         self.redis = redis
+        backoff = 2
         try:
             while True:
                 try:
                     async with redis.pubsub() as channel:
                         await channel.subscribe("productxchange:realtime")
+                        self._redis_backoff_until = 0.0
+                        backoff = 2
                         while True:
                             packet = await channel.get_message(ignore_subscribe_messages=True, timeout=1)
                             if packet is not None and packet["type"] == "message":
@@ -39,19 +44,23 @@ class ConnectionManager:
                                 if event["worker"] != self.worker_id:
                                     await self.deliver_local(event["kind"], event["id"], event["payload"])
                 except (RedisError, OSError, ValueError) as exc:
+                    self._redis_backoff_until = time.monotonic() + backoff
                     logger.debug("Redis real-time delivery unavailable: %s", type(exc).__name__)
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2, 15)
         finally:
+            self._redis_backoff_until = 0.0
             self.redis = None
             await redis.aclose()
 
     async def broadcast(self, kind, recipient, payload):
-        if self.redis is not None:
+        if self.redis is not None and time.monotonic() >= self._redis_backoff_until:
             try:
                 await self.redis.publish("productxchange:realtime", json.dumps({
                     "worker": self.worker_id, "kind": kind, "id": recipient, "payload": payload,
                 }, default=str))
             except (RedisError, OSError):
+                self._redis_backoff_until = time.monotonic() + 15.0
                 logger.debug("Using local real-time delivery")
         await self.deliver_local(kind, recipient, payload)
 

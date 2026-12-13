@@ -7,7 +7,7 @@ from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, Response
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import cast
 from geoalchemy2 import Geography
 from geoalchemy2.functions import ST_MakePoint, ST_SetSRID, ST_Distance, ST_DWithin
@@ -69,17 +69,55 @@ def _read_bounded_upload(file_obj, max_size: int, chunk_size: int = 65536) -> by
     return b"".join(chunks)
 
 
+def _fetch_product_batch_context(
+    db: Session,
+    products: List[Product],
+    current_user: Optional[User],
+) -> tuple[set[int], set[int]]:
+    """Batch-fetches saved watchlist IDs and confirmed-buyer product IDs in at most two queries."""
+    if not current_user or not products:
+        return set(), set()
+
+    from app.models.product import SavedProduct
+    product_ids = [p.id for p in products]
+    saved_ids = set(
+        db.scalars(
+            select(SavedProduct.product_id).where(
+                SavedProduct.user_id == current_user.id,
+                SavedProduct.product_id.in_(product_ids),
+            )
+        )
+    )
+    confirmed_ids = set(
+        db.scalars(
+            select(Transaction.product_id).where(
+                Transaction.buyer_id == current_user.id,
+                Transaction.product_id.in_(product_ids),
+                Transaction.state.in_([TransactionState.CONFIRMED, TransactionState.COMPLETED]),
+            )
+        )
+    )
+    return saved_ids, confirmed_ids
+
+
 def _sanitize_product_out(
     product: Product,
     current_user: Optional[User],
     db: Session,
     distance_m: Optional[float] = None,
     saved_ids: Optional[set[int]] = None,
+    confirmed_ids: Optional[set[int]] = None,
 ) -> ProductOut:
     out = ProductOut.model_validate(product)
 
     is_seller = current_user is not None and current_user.id == product.seller_id
-    is_confirmed_buyer = current_user is not None and _is_deal_confirmed(product.id, current_user.id, db)
+    if current_user is not None:
+        if confirmed_ids is not None:
+            is_confirmed_buyer = product.id in confirmed_ids
+        else:
+            is_confirmed_buyer = _is_deal_confirmed(product.id, current_user.id, db)
+    else:
+        is_confirmed_buyer = False
 
     if distance_m is not None:
         if is_seller or is_confirmed_buyer:
@@ -225,7 +263,10 @@ def list_products(
     if min_price is not None and max_price is not None and min_price > max_price:
         raise HTTPException(status_code=400, detail="min_price cannot be greater than max_price")
 
-    query = db.query(Product).filter(Product.status == ProductStatus.ACTIVE, Product.created_at > discovery_cutoff())
+    query = db.query(Product).options(joinedload(Product.seller)).filter(
+        Product.status == ProductStatus.ACTIVE,
+        Product.created_at > discovery_cutoff(),
+    )
     query = _apply_blocked_filters(query, user, db)
 
     if category:
@@ -241,7 +282,7 @@ def list_products(
         query = query.filter(Product.price <= max_price)
     if college and college.strip() and college.strip().upper() != "ALL":
         safe_college = _escape_like_pattern(college.strip())
-        query = query.filter(Product.seller.has(User.college.ilike(f"%{safe_college}%")))
+        query = query.filter(User.college.ilike(f"%{safe_college}%"))
     if has_3d is not None:
         query = query.filter(Product.has_3d == has_3d)
     if q and q.strip():
@@ -249,26 +290,24 @@ def list_products(
         like = f"%{safe_q}%"
         query = query.filter(or_(Product.title.ilike(like), Product.description.ilike(like)))
 
-    total_count = query.count()
-    response.headers["X-Total-Count"] = str(total_count)
-
     products = query.order_by(Product.created_at.desc()).offset(skip).limit(limit + 1).all()
     has_more = len(products) > limit
     items = products[:limit]
 
-    # Batch-fetch watchlist states to eliminate N+1 query overhead for 5M user concurrency
-    saved_ids = set()
-    if user and items:
-        from app.models.product import SavedProduct
-        saved_ids = {
-            row[0] for row in db.query(SavedProduct.product_id).filter(
-                SavedProduct.user_id == user.id,
-                SavedProduct.product_id.in_([p.id for p in items])
-            ).all()
-        }
+    if skip == 0 and not has_more:
+        total_count = len(items)
+    else:
+        total_count = query.count()
+    response.headers["X-Total-Count"] = str(total_count)
+
+    # Batch-fetch watchlist & deal states to eliminate N+1 query overhead
+    saved_ids, confirmed_ids = _fetch_product_batch_context(db, items, user)
 
     return {
-        "items": [_sanitize_product_out(p, user, db, saved_ids=saved_ids) for p in items],
+        "items": [
+            _sanitize_product_out(p, user, db, saved_ids=saved_ids, confirmed_ids=confirmed_ids)
+            for p in items
+        ],
         "has_more": has_more,
         "total_count": total_count,
     }
@@ -306,6 +345,7 @@ def nearby_products(
 
     query = (
         db.query(Product, distance_expr)
+        .options(joinedload(Product.seller))
         .filter(Product.status == ProductStatus.ACTIVE, Product.created_at > discovery_cutoff())
         .filter(ST_DWithin(Product.location, point, radius_km * 1000))
     )
@@ -324,7 +364,7 @@ def nearby_products(
         query = query.filter(Product.price <= max_price)
     if college and college.strip() and college.strip().upper() != "ALL":
         safe_college = _escape_like_pattern(college.strip())
-        query = query.filter(Product.seller.has(User.college.ilike(f"%{safe_college}%")))
+        query = query.filter(User.college.ilike(f"%{safe_college}%"))
     if has_3d is not None:
         query = query.filter(Product.has_3d == has_3d)
     if q and q.strip():
@@ -339,19 +379,15 @@ def nearby_products(
 
     rows = query.offset(offset).limit(limit).all()
 
-    saved_ids = set()
-    if user and rows:
-        from app.models.product import SavedProduct
-        saved_ids = {
-            row[0] for row in db.query(SavedProduct.product_id).filter(
-                SavedProduct.user_id == user.id,
-                SavedProduct.product_id.in_([p[0].id for p in rows])
-            ).all()
-        }
+    saved_ids, confirmed_ids = _fetch_product_batch_context(db, [r[0] for r in rows], user)
 
     results = []
     for product, distance_m in rows:
-        results.append(_sanitize_product_out(product, user, db, distance_m=distance_m, saved_ids=saved_ids))
+        results.append(
+            _sanitize_product_out(
+                product, user, db, distance_m=distance_m, saved_ids=saved_ids, confirmed_ids=confirmed_ids
+            )
+        )
 
     response.headers["X-Total-Count"] = str(len(results))
     return results
@@ -418,7 +454,10 @@ def recommended_products(
         )
         category_list = [c[0] for c in bought_categories if c[0]]
 
-    query = db.query(Product).filter(Product.status == ProductStatus.ACTIVE, Product.created_at > discovery_cutoff())
+    query = db.query(Product).options(joinedload(Product.seller)).filter(
+        Product.status == ProductStatus.ACTIVE,
+        Product.created_at > discovery_cutoff(),
+    )
     if user:
         query = query.filter(Product.seller_id != user.id)
     query = _apply_blocked_filters(query, user, db)
@@ -438,17 +477,12 @@ def recommended_products(
     else:
         products = query.order_by(Product.created_at.desc()).limit(6).all()
 
-    saved_ids = set()
-    if user and products:
-        from app.models.product import SavedProduct
-        saved_ids = {
-            row[0] for row in db.query(SavedProduct.product_id).filter(
-                SavedProduct.user_id == user.id,
-                SavedProduct.product_id.in_([p.id for p in products])
-            ).all()
-        }
+    saved_ids, confirmed_ids = _fetch_product_batch_context(db, products, user)
 
-    return [_sanitize_product_out(p, user, db, saved_ids=saved_ids) for p in products]
+    return [
+        _sanitize_product_out(p, user, db, saved_ids=saved_ids, confirmed_ids=confirmed_ids)
+        for p in products
+    ]
 
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -531,16 +565,18 @@ def get_saved_products(
 
     saved_query = (
         db.query(Product)
+        .options(joinedload(Product.seller))
         .filter(Product.id.in_(product_ids), Product.status != ProductStatus.REMOVED)
     )
     products = _apply_blocked_filters(saved_query, user, db).all()
+    _, confirmed_ids = _fetch_product_batch_context(db, products, user)
     prod_map = {p.id: p for p in products}
 
     results = []
     for pid in product_ids:
         p = prod_map.get(pid)
         if p:
-            out = _sanitize_product_out(p, user, db)
+            out = _sanitize_product_out(p, user, db, saved_ids=set(product_ids), confirmed_ids=confirmed_ids)
             out.is_saved = True
             results.append(out)
 
@@ -554,11 +590,11 @@ def get_product(
     user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db)
 ):
-    product = db.query(Product).filter(Product.id == product_id).first()
+    product = db.query(Product).options(joinedload(Product.seller)).filter(Product.id == product_id).first()
     if not product or product.status == ProductStatus.REMOVED:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    seller = db.query(User).filter(User.id == product.seller_id).first()
+    seller = product.seller
     if seller and seller.is_blocked_flag:
         raise HTTPException(status_code=404, detail="Product not found")
 

@@ -3,17 +3,9 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { api, User, getToken } from "@/lib/api";
+import { api, getCurrentUserCached, User, getToken } from "@/lib/api";
 import EmptyState from "@/components/ui/EmptyState";
 import { MessageSquare, ChevronRight } from "lucide-react";
-
-type Conversation = {
-  id: number;
-  product_id: number | null;
-  user_a_id: number;
-  user_b_id: number;
-  created_at: string;
-};
 
 type LastMessage = {
   content: string;
@@ -21,15 +13,27 @@ type LastMessage = {
   created_at: string;
 };
 
-type ConversationDisplay = Conversation & {
-  otherUser: { id: number; name: string };
-  lastMessage?: LastMessage | null;
+type InboxConversation = {
+  id: number;
+  product_id: number | null;
+  product_title?: string | null;
+  user_a_id: number;
+  user_b_id: number;
+  created_at: string;
+  other_user: {
+    id: number;
+    name: string;
+    avatar_url?: string | null;
+    college?: string | null;
+  };
+  last_message?: LastMessage | null;
+  unread_count?: number;
 };
 
 export default function ChatListPage() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [conversations, setConversations] = useState<ConversationDisplay[]>([]);
+  const [conversations, setConversations] = useState<InboxConversation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,36 +45,16 @@ export default function ChatListPage() {
         return;
       }
       try {
-        const user = await api("/auth/me").catch(() => null);
+        const [user, inbox] = await Promise.all([
+          getCurrentUserCached().catch(() => null),
+          api("/chat/inbox"),
+        ]);
         if (!user) {
           router.replace("/login?redirect=/chat");
           return;
         }
         setCurrentUser(user);
-
-        const convos: Conversation[] = await api("/chat/conversations");
-
-        const displayed: ConversationDisplay[] = await Promise.all(
-          convos.map(async (c) => {
-            const otherId = c.user_a_id === user.id ? c.user_b_id : c.user_a_id;
-
-            let lastMsg: LastMessage | null = null;
-            try {
-              const msgs = await api(`/chat/conversations/${c.id}/messages`);
-              if (msgs.length > 0) {
-                lastMsg = msgs[msgs.length - 1];
-              }
-            } catch { }
-
-            return {
-              ...c,
-              otherUser: { id: otherId, name: `Student #${otherId}` },
-              lastMessage: lastMsg,
-            };
-          })
-        );
-
-        setConversations(displayed);
+        setConversations(Array.isArray(inbox) ? inbox : []);
       } catch (e: any) {
         setError(e.message);
       } finally {
@@ -123,12 +107,13 @@ export default function ChatListPage() {
       ) : (
         <div className="divide-y divide-border rounded-lg border border-border bg-surface overflow-hidden">
           {conversations.map((c) => {
-            const hasLastMsg = Boolean(c.lastMessage);
-            const isMe = c.lastMessage?.sender_id === currentUser?.id;
-            const dateStr = new Date(c.lastMessage?.created_at || c.created_at).toLocaleDateString(
+            const hasLastMsg = Boolean(c.last_message);
+            const isMe = c.last_message?.sender_id === currentUser?.id;
+            const dateStr = new Date(c.last_message?.created_at || c.created_at).toLocaleDateString(
               "en-IN",
               { month: "short", day: "numeric" }
             );
+            const unread = c.unread_count || 0;
 
             return (
               <Link
@@ -137,21 +122,31 @@ export default function ChatListPage() {
                 className="flex items-center gap-3.5 p-4 transition-colors hover:bg-surface-muted"
               >
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border bg-surface-muted font-medium text-xs text-text">
-                  {c.otherUser.name.charAt(0).toUpperCase()}
+                  {c.other_user.name.charAt(0).toUpperCase()}
                 </div>
 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between mb-0.5">
                     <span className="truncate text-xs font-semibold text-text">
-                      {c.otherUser.name}
+                      {c.other_user.name}
+                      {c.product_title ? (
+                        <span className="font-normal text-text-tertiary"> • {c.product_title}</span>
+                      ) : null}
                     </span>
-                    <span className="font-mono text-[11px] tabular-nums text-text-tertiary shrink-0 ml-2">
-                      {dateStr}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0 ml-2">
+                      {unread > 0 && (
+                        <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-fg tabular-nums">
+                          {unread > 99 ? "99+" : unread}
+                        </span>
+                      )}
+                      <span className="font-mono text-[11px] tabular-nums text-text-tertiary">
+                        {dateStr}
+                      </span>
+                    </div>
                   </div>
-                  <p className="truncate text-xs text-text-secondary">
+                  <p className={`truncate text-xs ${unread > 0 ? "font-medium text-text" : "text-text-secondary"}`}>
                     {hasLastMsg
-                      ? `${isMe ? "You: " : ""}${c.lastMessage?.content}`
+                      ? `${isMe ? "You: " : ""}${c.last_message?.content}`
                       : "No messages yet"}
                   </p>
                 </div>

@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { api, User, getToken, getAuthToken, API_BASE, Product, resolveImageUrl } from "@/lib/api";
+import { api, getCurrentUserCached, invalidateUnreadChatCache, User, getToken, getAuthToken, API_BASE, Product, resolveImageUrl } from "@/lib/api";
 import VoiceCallModal from "@/components/VoiceCallModal";
 import {
   ArrowLeft,
@@ -73,20 +73,22 @@ export default function ChatThreadPage() {
 
     async function load() {
       try {
-        const user = await api("/auth/me");
+        const [user, thisConvo, msgs] = await Promise.all([
+          getCurrentUserCached(),
+          api(`/chat/conversations/${conversationId}`).catch(() => null),
+          api(`/chat/conversations/${conversationId}/messages`),
+        ]);
         setCurrentUser(user);
         currentUserIdRef.current = user.id;
-
-        const thisConvo: ConversationInfo = await api(`/chat/conversations/${conversationId}`).catch(() => null);
         setConvo(thisConvo || null);
+        setMessages(msgs);
+        invalidateUnreadChatCache();
 
         if (thisConvo?.product_id) {
           api(`/products/${thisConvo.product_id}`)
             .then((p) => setProduct(p))
             .catch(() => { });
         }
-
-        await fetchMessages();
       } catch (e: any) {
         setError(e.message);
       } finally {

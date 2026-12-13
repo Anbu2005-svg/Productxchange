@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   api,
+  getCurrentUserCached,
+  getAuthToken,
   Transaction,
   resolveImageUrl,
   User,
@@ -84,10 +86,11 @@ export default function DealsPage() {
     setLoading(true);
     setError(null);
     try {
-      const userRes = await api("/auth/me").catch(() => null);
+      const [userRes, txList] = await Promise.all([
+        getCurrentUserCached().catch(() => null),
+        api("/transactions/mine"),
+      ]);
       setCurrentUser(userRes);
-
-      const txList = await api("/transactions/mine");
       setTransactions(txList);
     } catch (e: any) {
       setError(e.message || "Failed to load transactions.");
@@ -110,7 +113,9 @@ export default function DealsPage() {
         const apiBase = API_BASE;
         const wsProto = apiBase.startsWith("https") ? "wss" : "ws";
         const wsHost = apiBase.replace(/^https?:\/\//, "");
-        const wsUrl = `${wsProto}://${wsHost}/notifications/ws`;
+        const authToken = getAuthToken();
+        const qs = authToken ? `?token=${encodeURIComponent(authToken)}` : "";
+        const wsUrl = `${wsProto}://${wsHost}/notifications/ws${qs}`;
 
         ws = new WebSocket(wsUrl);
 

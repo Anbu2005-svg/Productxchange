@@ -117,6 +117,9 @@ export default function HomePage() {
   const PAGE_SIZE = 20;
 
   const sentinelRef = useRef<HTMLDivElement>(null);
+  const prevQueryRef = useRef(query);
+  const distanceCoords = useDistanceFilter ? coords : null;
+  const distanceRadius = useDistanceFilter ? radiusKm : 0;
 
   useEffect(() => {
     const token = getToken();
@@ -246,15 +249,21 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!isLoggedIn) return;
+    const queryChanged = prevQueryRef.current !== query;
+    prevQueryRef.current = query;
+    if (!queryChanged) {
+      fetchListings(false);
+      return;
+    }
     const timer = setTimeout(() => {
       fetchListings(false);
-    }, 250);
+    }, 200);
     return () => clearTimeout(timer);
   }, [
     isLoggedIn,
     useDistanceFilter,
-    coords,
-    radiusKm,
+    distanceCoords,
+    distanceRadius,
     query,
     selectedType,
     selectedCategory,

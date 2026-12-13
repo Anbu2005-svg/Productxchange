@@ -29,6 +29,7 @@ export function getToken(): string | null {
 
 export function setToken(accessToken?: string) {
   if (typeof window === "undefined") return;
+  invalidateClientCaches();
   setCookie(TOKEN_KEY, "1", TOKEN_EXPIRY_DAYS);
   deleteCookie("px_token");
   try {
@@ -50,6 +51,7 @@ export function getAuthToken(): string | null {
 
 export function removeToken() {
   if (typeof window === "undefined") return;
+  invalidateClientCaches();
   deleteCookie(TOKEN_KEY);
   deleteCookie("px_token");
   try {
@@ -204,8 +206,78 @@ export async function convertProductTo3D(
   });
 }
 
-export async function getCampuses(): Promise<{ college: string; count: number }[]> {
-  return api("/products/campuses");
+type CacheEntry<T> = {
+  value?: T;
+  expiresAt: number;
+  promise?: Promise<T>;
+};
+
+const _meCache: CacheEntry<User> = { expiresAt: 0 };
+const _unreadChatCache: CacheEntry<{ unread_count: number }> = { expiresAt: 0 };
+const _campusesCache: CacheEntry<{ college: string; count: number }[]> = { expiresAt: 0 };
+
+export function invalidateClientCaches() {
+  _meCache.value = undefined;
+  _meCache.expiresAt = 0;
+  _meCache.promise = undefined;
+  _unreadChatCache.value = undefined;
+  _unreadChatCache.expiresAt = 0;
+  _unreadChatCache.promise = undefined;
+  _campusesCache.value = undefined;
+  _campusesCache.expiresAt = 0;
+  _campusesCache.promise = undefined;
+}
+
+export function invalidateUnreadChatCache() {
+  _unreadChatCache.value = undefined;
+  _unreadChatCache.expiresAt = 0;
+  _unreadChatCache.promise = undefined;
+}
+
+export async function getCurrentUserCached(forceRefresh = false): Promise<User> {
+  const now = Date.now();
+  if (!forceRefresh && _meCache.value && now < _meCache.expiresAt) {
+    return _meCache.value;
+  }
+  if (!forceRefresh && _meCache.promise) {
+    return _meCache.promise;
+  }
+  const req = api("/auth/me")
+    .then((u: User) => {
+      _meCache.value = u;
+      _meCache.expiresAt = Date.now() + 15_000;
+      _meCache.promise = undefined;
+      return u;
+    })
+    .catch((err) => {
+      _meCache.promise = undefined;
+      throw err;
+    });
+  _meCache.promise = req;
+  return req;
+}
+
+export async function getCampuses(forceRefresh = false): Promise<{ college: string; count: number }[]> {
+  const now = Date.now();
+  if (!forceRefresh && _campusesCache.value && now < _campusesCache.expiresAt) {
+    return _campusesCache.value;
+  }
+  if (!forceRefresh && _campusesCache.promise) {
+    return _campusesCache.promise;
+  }
+  const req = api("/products/campuses")
+    .then((list: { college: string; count: number }[]) => {
+      _campusesCache.value = list;
+      _campusesCache.expiresAt = Date.now() + 60_000;
+      _campusesCache.promise = undefined;
+      return list;
+    })
+    .catch((err) => {
+      _campusesCache.promise = undefined;
+      throw err;
+    });
+  _campusesCache.promise = req;
+  return req;
 }
 
 export async function getPushConfig(): Promise<{ enabled: boolean; publicKey: string }> {
@@ -325,17 +397,22 @@ export type User = {
 export async function uploadAvatar(file: File): Promise<{ avatar_url: string }> {
   const formData = new FormData();
   formData.append("file", file);
-  return api("/auth/me/avatar", {
+  const res = await api("/auth/me/avatar", {
     method: "POST",
     body: formData,
   });
+  _meCache.expiresAt = 0;
+  return res;
 }
 
 export async function updateProfile(data: { full_name?: string; college?: string }): Promise<User> {
-  return api("/auth/me", {
+  const updated = await api("/auth/me", {
     method: "PATCH",
     body: JSON.stringify(data),
   });
+  _meCache.value = updated;
+  _meCache.expiresAt = Date.now() + 15_000;
+  return updated;
 }
 
 export async function reportListing(productId: number, reason: string, details?: string): Promise<{ message: string }> {
@@ -349,8 +426,27 @@ export async function reportListing(productId: number, reason: string, details?:
   });
 }
 
-export async function getUnreadChatCount(): Promise<{ unread_count: number }> {
-  return api("/chat/unread-count");
+export async function getUnreadChatCount(forceRefresh = false): Promise<{ unread_count: number }> {
+  const now = Date.now();
+  if (!forceRefresh && _unreadChatCache.value && now < _unreadChatCache.expiresAt) {
+    return _unreadChatCache.value;
+  }
+  if (!forceRefresh && _unreadChatCache.promise) {
+    return _unreadChatCache.promise;
+  }
+  const req = api("/chat/unread-count")
+    .then((res: { unread_count: number }) => {
+      _unreadChatCache.value = res;
+      _unreadChatCache.expiresAt = Date.now() + 5_000;
+      _unreadChatCache.promise = undefined;
+      return res;
+    })
+    .catch((err) => {
+      _unreadChatCache.promise = undefined;
+      throw err;
+    });
+  _unreadChatCache.promise = req;
+  return req;
 }
 
 /**

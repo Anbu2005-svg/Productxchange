@@ -4,7 +4,7 @@ import secrets
 from datetime import timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, File, UploadFile
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.database import get_db, is_sqlite
 from app.core.config import settings
@@ -232,11 +232,24 @@ def my_transactions(
 ):
     safe_skip = max(0, skip)
     safe_limit = min(max(1, limit), 100)
-    query = db.query(Transaction).filter((Transaction.buyer_id == user.id) | (Transaction.seller_id == user.id))
-    total_count = query.count()
+    base_query = db.query(Transaction).filter((Transaction.buyer_id == user.id) | (Transaction.seller_id == user.id))
+    items = (
+        base_query.options(
+            joinedload(Transaction.product),
+            joinedload(Transaction.buyer),
+            joinedload(Transaction.seller),
+            selectinload(Transaction.offers),
+        )
+        .order_by(Transaction.updated_at.desc())
+        .offset(safe_skip)
+        .limit(safe_limit)
+        .all()
+    )
+    if safe_skip == 0 and len(items) < safe_limit:
+        total_count = len(items)
+    else:
+        total_count = base_query.count()
     response.headers["X-Total-Count"] = str(total_count)
-
-    items = query.order_by(Transaction.updated_at.desc()).offset(safe_skip).limit(safe_limit).all()
     return [_tx_to_out(t, user) for t in items]
 
 

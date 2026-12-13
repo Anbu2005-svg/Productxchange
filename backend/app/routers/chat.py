@@ -86,6 +86,105 @@ def list_conversations(
     )
 
 
+@router.get("/inbox")
+def get_chat_inbox(
+    skip: int = 0,
+    limit: int = 50,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Batched inbox summary with counterparty names, last message preview, and unread counts without marking messages read."""
+    from sqlalchemy import func
+    from app.models.product import Product
+
+    safe_skip = max(0, skip)
+    safe_limit = min(max(1, limit), 100)
+    convos = (
+        db.query(Conversation)
+        .filter(or_(Conversation.user_a_id == user.id, Conversation.user_b_id == user.id))
+        .order_by(Conversation.created_at.desc())
+        .offset(safe_skip)
+        .limit(safe_limit)
+        .all()
+    )
+    if not convos:
+        return []
+
+    convo_ids = [c.id for c in convos]
+    other_ids = list({c.user_b_id if c.user_a_id == user.id else c.user_a_id for c in convos})
+    product_ids = list({c.product_id for c in convos if c.product_id is not None})
+
+    users_map = {
+        u.id: u for u in db.query(User).filter(User.id.in_(other_ids)).all()
+    } if other_ids else {}
+    products_map = {
+        p.id: p for p in db.query(Product).filter(Product.id.in_(product_ids)).all()
+    } if product_ids else {}
+
+    # Latest message ID per conversation in a single grouped query
+    latest_subq = (
+        db.query(
+            Message.conversation_id,
+            func.max(Message.id).label("max_id"),
+        )
+        .filter(Message.conversation_id.in_(convo_ids))
+        .group_by(Message.conversation_id)
+        .subquery()
+    )
+    latest_msgs = {
+        m.conversation_id: m
+        for m in db.query(Message).join(latest_subq, Message.id == latest_subq.c.max_id).all()
+    }
+
+    # Unread count per conversation in a single grouped query
+    unread_rows = (
+        db.query(Message.conversation_id, func.count(Message.id))
+        .filter(
+            Message.conversation_id.in_(convo_ids),
+            Message.sender_id != user.id,
+            Message.read == False,  # noqa: E712
+        )
+        .group_by(Message.conversation_id)
+        .all()
+    )
+    unread_map = {cid: cnt for cid, cnt in unread_rows}
+
+    inbox = []
+    for c in convos:
+        other_id = c.user_b_id if c.user_a_id == user.id else c.user_a_id
+        other = users_map.get(other_id)
+        prod = products_map.get(c.product_id) if c.product_id else None
+        last_msg = latest_msgs.get(c.id)
+        inbox.append({
+            "id": c.id,
+            "product_id": c.product_id,
+            "product_title": prod.title if prod else None,
+            "user_a_id": c.user_a_id,
+            "user_b_id": c.user_b_id,
+            "created_at": c.created_at,
+            "other_user": {
+                "id": other_id,
+                "name": (other.full_name if other and other.full_name else f"Student #{other_id}"),
+                "avatar_url": other.avatar_url if other else None,
+                "college": other.college if other else None,
+            },
+            "last_message": {
+                "content": last_msg.content,
+                "sender_id": last_msg.sender_id,
+                "created_at": last_msg.created_at,
+            } if last_msg else None,
+            "unread_count": unread_map.get(c.id, 0),
+        })
+
+    inbox.sort(
+        key=lambda item: (
+            item["last_message"]["created_at"] if item["last_message"] else item["created_at"]
+        ),
+        reverse=True,
+    )
+    return inbox
+
+
 @router.get("/unread-count")
 def get_unread_count(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Returns total count of unread messages across all user conversations in a single indexed JOIN query."""

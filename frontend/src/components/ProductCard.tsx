@@ -92,6 +92,7 @@ export default function ProductCard({ product }: { product: Product }) {
             src={firstImage}
             alt={product.title}
             loading="lazy"
+            decoding="async"
             onError={() => setImgError(true)}
             className="w-full h-full object-cover transition-opacity duration-150"
           />

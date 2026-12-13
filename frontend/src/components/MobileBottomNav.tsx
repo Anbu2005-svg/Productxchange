@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { api, getToken, User } from "@/lib/api";
+import { getCurrentUserCached, getUnreadChatCount, getToken, User } from "@/lib/api";
 import { MapPin, Handshake, Plus, MessageSquare, User as UserIcon } from "lucide-react";
 
 export default function MobileBottomNav() {
@@ -18,14 +18,22 @@ export default function MobileBottomNav() {
       return;
     }
 
-    api("/auth/me")
-      .then((u) => {
+    let cancelled = false;
+    Promise.all([
+      getCurrentUserCached(),
+      getUnreadChatCount().catch(() => ({ unread_count: 0 })),
+    ])
+      .then(([u, res]) => {
+        if (cancelled) return;
         setUser(u);
-        api("/chat/unread-count")
-          .then((res) => setUnreadChatCount(res.unread_count || 0))
-          .catch(() => { });
+        setUnreadChatCount(res.unread_count || 0);
       })
-      .catch(() => setUser(null));
+      .catch(() => {
+        if (!cancelled) setUser(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [pathname]);
 
   // Hide mobile bottom nav inside active one-on-one chat to maximize keyboard space

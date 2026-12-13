@@ -59,6 +59,7 @@ Thumbs.db
 .idea/
 .gemini/
 .agents/
+frontend/AGENTS.md
 .ruff_cache/
 skills-lock.json
 output/

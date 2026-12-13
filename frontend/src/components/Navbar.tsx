@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
-import { api, logout, getToken, User, getCampuses, resolveImageUrl } from "@/lib/api";
+import { getCurrentUserCached, getUnreadChatCount, logout, getToken, User, getCampuses, resolveImageUrl } from "@/lib/api";
 import NotificationBell from "@/components/NotificationBell";
 import { Sun, Moon, Plus, ChevronDown, Shield, LogOut, Menu, X, MessageSquare, Search } from "lucide-react";
 
@@ -21,15 +21,17 @@ export default function Navbar() {
   const campusMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    getCampuses()
-      .then(setCampuses)
-      .catch(() => {});
+    if (getToken()) {
+      getCampuses()
+        .then(setCampuses)
+        .catch(() => {});
+    }
 
     if (typeof window !== "undefined") {
       const savedCampus = localStorage.getItem("px_campus") || "ALL";
       setSelectedCampus(savedCampus);
     }
-  }, []);
+  }, [pathname]);
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -91,16 +93,15 @@ export default function Navbar() {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     const loadMe = (attempt: number) => {
-      api("/auth/me")
-        .then((u) => {
+      Promise.all([
+        getCurrentUserCached(),
+        getUnreadChatCount().catch(() => ({ unread_count: 0 })),
+      ])
+        .then(([u, chatRes]) => {
           if (cancelled) return;
           setUser(u);
+          setUnreadChatCount(chatRes.unread_count || 0);
           setLoading(false);
-          api("/chat/unread-count")
-            .then((res) => {
-              if (!cancelled) setUnreadChatCount(res.unread_count || 0);
-            })
-            .catch(() => {});
         })
         .catch(() => {
           if (cancelled) return;
