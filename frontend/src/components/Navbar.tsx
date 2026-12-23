@@ -140,7 +140,6 @@ export default function Navbar() {
   const navLinks = [
     { href: "/", label: "Nearby" },
     { href: "/deals", label: "Deals" },
-    { href: "/impact", label: "Eco-Impact" },
     { href: "/saved", label: "Saved" },
   ];
 

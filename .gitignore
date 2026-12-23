@@ -16,6 +16,7 @@
 *.sqlite3
 productxchange.db
 backend/productxchange.db
+backups/
 
 # Python
 __pycache__/

@@ -615,21 +615,6 @@ def test_admin_csv_export_formula_injection_defense(client, db, admin_user, auth
     assert "text/csv" in res.headers["content-type"]
 
 
-def test_analytics_sustainability_sixty_second_ttl_cache(client, db):
-    """Sustainability metrics use a 60-second in-memory TTL cache to reduce multi-table aggregations."""
-    res1 = client.get("/analytics/sustainability")
-    assert res1.status_code == 200
-    data1 = res1.json()
-
-    # Second request returns cached data instantaneously
-    res2 = client.get("/analytics/sustainability")
-    assert res2.status_code == 200
-    data2 = res2.json()
-
-    assert data1["summary"] == data2["summary"]
-    assert data1["category_distribution"] == data2["category_distribution"]
-
-
 # ============================================================================
 # SECTION 6: EXTREME CONCURRENCY & BOUNDED HEAP DEFENSES (5M SCALE)
 # ============================================================================

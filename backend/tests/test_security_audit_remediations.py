@@ -184,43 +184,6 @@ def test_px_sec_05_cancel_counterparty_authorization(db, user_a, user_b):
 
 
 # ============================================================================
-# PX-SEC-03: Sustainability Analytics O(1) SQL Aggregations
-# ============================================================================
-
-def test_px_sec_03_analytics_sustainability_aggregations(client, db, user_a, user_b, auth_headers_a):
-    """
-    Verify /analytics/sustainability calculates eco-metrics via database aggregations
-    without loading large table result-sets into heap memory.
-    """
-    # Populate products across multiple categories
-    p1 = Product(title="Laptop", price=25000.0, category="Electronics", transaction_type=TransactionType.BUY, seller_id=user_a.id, status=ProductStatus.ACTIVE)
-    p2 = Product(title="Textbook", price=400.0, category="Books", transaction_type=TransactionType.BUY, seller_id=user_b.id, status=ProductStatus.SOLD)
-    p3 = Product(title="Desk Chair", price=1200.0, category="Furniture", transaction_type=TransactionType.BUY, seller_id=user_a.id, status=ProductStatus.ACTIVE)
-    db.add_all([p1, p2, p3])
-    db.commit()
-
-    res = client.get("/analytics/sustainability", headers=auth_headers_a)
-    assert res.status_code == 200
-    data = res.json()
-
-    assert "summary" in data
-    assert "total_co2_saved_kg" in data["summary"]
-    assert "total_rupees_saved" in data["summary"]
-    assert "category_distribution" in data
-    assert "user_impact" in data
-
-    # Verify category counts match
-    categories = {item["category"] for item in data["category_distribution"]}
-    assert "Electronics" in categories
-    assert "Books" in categories
-    assert "Furniture" in categories
-
-    # User A impact metrics are populated
-    assert data["user_impact"]["co2_saved_kg"] > 0
-    assert data["user_impact"]["rupees_saved"] > 0
-
-
-# ============================================================================
 # PX-SEC-04: OTP Phone Canonicalization Rate Limiting
 # ============================================================================
 

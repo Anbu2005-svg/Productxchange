@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **223 Automated Tests across 28 Modules (`222 passed, 1 skipped` without PG)** • **14 App Routes & Proxy Middleware Compiled** • **CI/CD Pipeline Green**
+> **Status:** Production-Ready PWA & Enterprise API • **218 Automated Tests across 28 Modules (`217 passed, 1 skipped` without PG)** • **13 App Routes & Proxy Middleware Compiled** • **CI/CD Pipeline Green**
 
 ---
 
@@ -61,9 +61,8 @@ The platform addresses core student-marketplace vulnerabilities: stranger danger
   - [8. Circular Campus Rentals & Return Lifecycle](#8-circular-campus-rentals--return-lifecycle)
   - [9. Student Trust, Verified Reviews & Two-Way Mutual Blocking](#9-student-trust-verified-reviews--two-way-mutual-blocking)
   - [10. Admin Governance Center & Streaming CSV Exports](#10-admin-governance-center--streaming-csv-exports)
-  - [11. Campus Sustainability & Environmental Impact Analytics](#11-campus-sustainability--environmental-impact-analytics)
-  - [12. Progressive Web App (PWA) & Mobile Web App Excellence](#12-progressive-web-app-pwa--mobile-web-app-excellence)
-  - [13. Concurrency, Performance & Security Hardening (50 Lakh Scale)](#13-concurrency-performance--security-hardening-50-lakh-scale)
+  - [11. Progressive Web App (PWA) & Mobile Web App Excellence](#11-progressive-web-app-pwa--mobile-web-app-excellence)
+  - [12. Concurrency, Performance & Security Hardening (50 Lakh Scale)](#12-concurrency-performance--security-hardening-50-lakh-scale)
 - [3. Step-by-Step Feature Testing & Verification Guide](#step-by-step-feature-testing--verification-guide)
   - [Step 1: Start the Local Development Servers](#step-1-start-the-local-development-servers)
   - [Step 2: Test Authentication & Campus Trust Profile](#step-2-test-authentication--campus-trust-profile)
@@ -76,9 +75,8 @@ The platform addresses core student-marketplace vulnerabilities: stranger danger
   - [Step 9: Test Handshake Pass & 6-Digit PIN Physical Verification](#step-9-test-handshake-pass--6-digit-pin-physical-verification)
   - [Step 10: Test Real-Time Chat & Messaging](#step-10-test-real-time-chat--messaging)
   - [Step 11: Test Admin Governance & CSV Export](#step-11-test-admin-governance--csv-export)
-  - [Step 12: Test Campus Sustainability Impact](#step-12-test-campus-sustainability-impact)
-  - [Step 13: Test Progressive Web App (PWA) & Offline Mode](#step-13-test-progressive-web-app-pwa--offline-mode)
-  - [Step 14: Run the Complete Automated Test Suite](#step-14-run-the-complete-automated-test-suite)
+  - [Step 12: Test Progressive Web App (PWA) & Offline Mode](#step-12-test-progressive-web-app-pwa--offline-mode)
+  - [Step 13: Run the Complete Automated Test Suite](#step-13-run-the-complete-automated-test-suite)
 - [4. Quickstart & Local Setup](#quickstart--local-setup)
 - [5. Complete Verification & Test Suite Matrix (200 Tests)](#complete-verification--test-suite-matrix)
 - [6. Tech Stack & Architecture](#tech-stack--architecture)
@@ -121,6 +119,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **26** | *"ok built first three features(the top3 highly scalable)... built the feature step by step and with care with proper and structured code... update the readme"* | Implemented the Top 3 Scalable Features without altering business logic or database schemas: (1) Client-side Live WebRTC Barcode/ISBN Scanner (`BarcodeScannerModal.tsx`, `isbn.ts`), (2) Direct NPCI UPI Intent & SVG QR code (`UpiPaymentModal.tsx`, `upi.ts`, `qr.ts`), and (3) Asynchronous non-blocking Web Push Notification dispatch service (`push_service.py`) with SSRF filtering. | **200 / 200 Tests Passing** across 24 modules • **13 / 13 Routes Compiled** |
 | **27** | *"why it is showing like this now failed and stuff at all?"* & *"once check all the codes and run it for me and give me the steps to check each & every feature"* | Diagnosed GitHub Actions workflow failures: made AWS deploy workflow manual (`workflow_dispatch`), created `ruff.toml` to fix 397 linter errors, made Alembic spatial GiST indexes idempotent (`CREATE INDEX IF NOT EXISTS`), and fixed relative path resolution in tests. **GitHub CI is now 100% Green**; frontend & backend running on ports 3000 & 8000; created complete step-by-step feature testing guide. | **CI 100% Green** • **200 / 200 Tests Passing** |
 | **28** | *"check the codebase clearly and change if something fishy... mainly to improve the speed of the website and mention in readme"* | Eliminated N+1 SQL queries in product feeds (`_fetch_product_batch_context`, `joinedload`) and transactions (`my_transactions` eager loading); added batched `/chat/inbox` preserving unread state; added WebSocket Redis backoff skipping 1s timeouts when Redis is down; added client in-flight/TTL deduplication (`api.ts`), parallelized `/deals` & `/chat/[id]` loads, removed 250ms feed delay and duplicate GPS re-fetch; added `test_performance_and_inbox.py`. | **223 Tests across 28 Modules (`222 passed, 1 PG-only skipped`)** • **Next.js 16 Build Clean** |
+| **29** | *"ok now remove the eco impact section ?"* | Removed the Eco-Impact page (`/impact`), navbar & footer links, backend `/analytics/sustainability` router (`analytics.py`), rate-limit rule, and corresponding sustainability test cases while keeping admin analytics (`/admin/analytics/breakdown`) intact. | **218 Tests across 28 Modules (`217 passed, 1 PG-only skipped`)** • **13 App Routes Compiled** |
 
 ---
 
@@ -198,22 +197,14 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
   - **One-Click Account Suspension**: Instantly disables bad actors, revoking all active JWT sessions.
   - **Memory-Safe Streaming CSV Export**: Exports user lists and transaction logs via chunked HTTP streaming (`StreamingResponse`), hardened against CWE-1236 spreadsheet formula injection (`=`, `+`, `-`, `@`).
 
-### 11. Campus Sustainability & Environmental Impact Analytics
-- **How It Works**:
-  - **Eco-Metrics Calculation (`/impact`)**: Translates peer transactions into real environmental metrics:
-    - Kilograms of $\text{CO}_2\text{e}$ emissions prevented by diverting manufacturing.
-    - Campus textbook paper and water conserved.
-    - Total student money saved compared to retail purchasing.
-  - **60-Second In-Memory TTL Cache**: Aggregates platform-wide green impact metrics with a 60-second cache, to reduce repeated aggregation queries.
-
-### 12. Progressive Web App (PWA) & Mobile Web App Excellence
+### 11. Progressive Web App (PWA) & Mobile Web App Excellence
 - **How It Works**:
   - **W3C Web App Manifest (`manifest.json`)**: Configured with `standalone` display mode, high-resolution RGBA icons (192px, 512px, Maskable, Apple Touch), and campus green theme palettes.
   - **Service Worker v2 (`sw.js`)**: Employs cache-first strategy for static styles/scripts, network-first for navigation, and routes failed requests to a standalone branded `offline.html`.
   - **Mobile Bottom Navigation (`MobileBottomNav.tsx`)**: Native-like bottom bar with safe-area padding (`env(safe-area-inset-bottom)`), live unread chat badge, and auto-hide inside active 1-on-1 chat threads.
   - **Install Prompts**: 1-tap install banners on Android Chrome and step-by-step "Add to Home Screen" sheet on iOS Safari.
 
-### 13. Concurrency, Performance & Security Hardening (50 Lakh Scale)
+### 12. Concurrency, Performance & Security Hardening (50 Lakh Scale)
 - **How It Works**:
   - **25 Composite Database Indexes**: Optimized PostgreSQL B-Tree indexes covering every filter, sort, foreign key, and geospatial column.
   - **Bounded LRU Memory Stores**: Fixed-capacity collections with LRU eviction preventing Out-Of-Memory (OOM) memory exhaustion under massive traffic.
@@ -354,16 +345,7 @@ npm run dev
 
 ---
 
-### Step 12: Test Campus Sustainability Impact
-1. Navigate to [http://localhost:3000/impact](http://localhost:3000/impact).
-2. Inspect the live aggregated environmental counters:
-   - Estimated kilograms of $\text{CO}_2\text{e}$ prevented.
-   - Sheets of textbook paper and gallons of water saved.
-   - Total currency saved by the student body through circular reuse.
-
----
-
-### Step 13: Test Progressive Web App (PWA) & Offline Mode
+### Step 12: Test Progressive Web App (PWA) & Offline Mode
 1. Open [http://localhost:3000](http://localhost:3000) in Google Chrome or Microsoft Edge.
 2. Notice the **Install App** icon in the browser address bar (or the install prompt banner).
 3. Click **"Install"** to install ProductXchange as a standalone desktop/mobile application.
@@ -374,7 +356,7 @@ npm run dev
 
 ---
 
-### Step 14: Run the Complete Automated Test Suite
+### Step 13: Run the Complete Automated Test Suite
 Run all 200 automated unit, integration, and security tests across all 24 modules:
 ```powershell
 .\venv\Scripts\python.exe -m pytest backend/tests -v
@@ -434,14 +416,14 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **223 automated tests across 28 test modules** (`222 passed, 1 skipped` locally without a disposable PostgreSQL/PostGIS database):
+The project is backed by **218 automated tests across 28 test modules** (`217 passed, 1 skipped` locally without a disposable PostgreSQL/PostGIS database):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
 | 1 | `test_deep_security_and_edge_cases.py` | 19 | AI binary magic bytes, chat SSRF/CRLF defenses, double-party completion, geospatial bounds, forgot-password rate limits, CSV injection defense, two-way block isolation, multi-campus query filtering |
-| 2 | `test_full_platform_feature_matrix.py` | 29 | End-to-end integration across all platform features: auth, 50-item caps, 24h bump cooldowns, 3D photo ingestion, Handshake PINs, circular rental returns, chat, trust, moderation, and concurrency |
+| 2 | `test_full_platform_feature_matrix.py` | 28 | End-to-end integration across all platform features: auth, 50-item caps, 24h bump cooldowns, 3D photo ingestion, Handshake PINs, circular rental returns, chat, trust, moderation, and concurrency |
 | 3 | `test_pwa_and_mobile_suite.py` | 5 | W3C manifest compliance, Service Worker v2 caching rules, offline fallback page, valid PNG icon headers, mobile navigation components |
-| 4 | `test_security_audit_remediations.py` | 10 | Geospatial trilateration defenses, state race locking, $O(1)$ analytics aggregations, OTP canonicalization, counterparty cancel authorization, push SSRF gateway allowlists, root-agnostic paths |
+| 4 | `test_security_audit_remediations.py` | 9 | Geospatial trilateration defenses, state race locking, OTP canonicalization, counterparty cancel authorization, push SSRF gateway allowlists, root-agnostic paths |
 | 5 | `test_audit_improvements_and_features.py` | 5 | Circular rental return lifecycle, counterparty confirmations, student saved items/watchlist, memory-safe streaming exports, CORS configuration |
 | 6 | `test_hacker_penetration_suite.py` | 12 | Zero-day defenses: blocking mutations on SOLD items, auto-cancelling orphaned negotiations, blocking spoofed product IDs in chat, brute-force PIN rate limits, formula injection |
 | 7 | `test_adversarial_security_suite.py` | 13 | Rug-pull listing deletions, ghost product messaging, suspended account access lockout, algorithm-none JWT bypasses, stored XSS prevention |
@@ -450,14 +432,14 @@ The project is backed by **223 automated tests across 28 test modules** (`222 pa
 | 10 | `test_transaction_conditions.py` | 31 | State machine transitions, counter-offers, PIN verification, dual-party sign-off |
 | 11 | `test_transactions.py` | 21 | Offer negotiation lifecycle, accept, reject, counter, and cancel mechanics |
 | 12 | `test_chat_and_trust_conditions.py` | 30 | Real-time chat, unread count aggregations, verified reviews, reports, mutual blocking |
-| 13 | `test_geospatial_and_notification_conditions.py` | 11 | PostGIS spherical distance math, proximity sorting, notification dispatch |
+| 13 | `test_geospatial_and_notification_conditions.py` | 10 | PostGIS spherical distance math, proximity sorting, notification dispatch |
 | 14 | `test_product_conditions.py` | 15 | Privacy coordinate blurring, pickup area masking for strangers, blocked seller exclusion |
 | 15 | `test_products.py` | 9 | Product CRUD, image attachments, price validation, category tagging |
 | 16 | `test_audit_fixes.py` | 2 | Core audit fix regressions and access control validation |
 | 17 | `test_auth.py` | 4 | User registration, credential verification, and token generation |
 | 18 | `test_security.py` | 8 | Password hashing, password complexity, and token security checks |
 | 19 | `test_multi_campus_and_3d.py` | 10 | Cross-campus filtering, college isolation, and 360° turntable assets |
-| 20 | `test_analytics_and_websockets.py` | 1 | Sustainability metrics calculation and WebSocket message delivery |
+| 20 | `test_analytics_and_websockets.py` | 2 | Unauthorized WebSocket rejection for chat and notification channels |
 | 21 | `test_feature_updates.py` | 9 | Feature update regressions and model field parity |
 | 22 | `test_new_features.py` | 10 | Edge condition handling for new platform capabilities |
 | 23 | `test_health.py` | 1 | API health check and operational status endpoint |
@@ -466,7 +448,7 @@ The project is backed by **223 automated tests across 28 test modules** (`222 pa
 | 26 | `test_search_alerts.py` | 4 | Saved-search alert matching, filter criteria enforcement, deduplication, and notification preferences |
 | 27 | `test_calls_and_email_links.py` | 3 | WebRTC late-join call ringing replay, call notifications, and `PUBLIC_FRONTEND_URL` destination links |
 | 28 | `test_performance_and_inbox.py` | 3 | Batched `/chat/inbox` unread preservation & metadata, product batch pickup/deal checks, and WebSocket Redis backoff skipping |
-| | **Total Tests** | **223** | **28 test modules (`222 passed, 1 PG-only skipped` locally)** |
+| | **Total Tests** | **218** | **28 test modules (`217 passed, 1 PG-only skipped` locally)** |
 
 ---
 
@@ -499,7 +481,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 223 Automated Unit, Integration & Adversarial Pytest Tests (28 Modules; 222 pass + 1 PG-only skip locally)
+    ├── 218 Automated Unit, Integration & Adversarial Pytest Tests (28 Modules; 217 pass + 1 PG-only skip locally)
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -523,7 +505,7 @@ productxchange/
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 28 automated pytest modules (223 tests)
+│   ├── tests/                # 28 automated pytest modules (218 tests)
 │   ├── requirements.txt      # Python dependencies
 │   └── seed_demo.py          # Demo data generator for local testing
 ├── frontend/

@@ -91,7 +91,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <div className="flex items-center gap-4 text-xs text-text-secondary">
                 <a href="/" className="hover:text-text transition-colors">Nearby</a>
                 <a href="/deals" className="hover:text-text transition-colors">Deals</a>
-                <a href="/impact" className="hover:text-text transition-colors">Eco-Impact</a>
                 <a href="/chat" className="hover:text-text transition-colors">Chat</a>
               </div>
               <div className="text-text-tertiary">

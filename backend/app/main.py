@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.core.database import Base, engine, is_sqlite, init_db
 from app.core.rate_limit import get_client_ip, check_rate_limit
 from app.core.logging_config import StructuredLoggingMiddleware
-from app.routers import auth, products, transactions, chat, trust, admin, ai, notifications, analytics
+from app.routers import auth, products, transactions, chat, trust, admin, ai, notifications
 from app.routers import saved_searches
 import app.models  # noqa: F401 - ensure all models are registered
 
@@ -81,7 +81,6 @@ RATE_LIMIT_RULES = {
     "/ai/suggest-listing": (20, 60),  # 20 AI suggestions / minute per IP
     "/reports": (10, 60),             # 10 reports / minute per IP (prevents moderation spam)
     "/chat/conversations": (60, 60),  # 60 chat requests / minute per IP (anti-polling-DDoS)
-    "/analytics/sustainability": (20, 60),  # 20 sustainability queries / minute per IP (anti-algorithmic-DoS)
 }
 
 @app.middleware("http")
@@ -179,7 +178,6 @@ app.include_router(admin.router)
 app.include_router(ai.router)
 app.include_router(notifications.router)
 app.include_router(saved_searches.router)
-app.include_router(analytics.router)
 
 
 @app.get("/health")
