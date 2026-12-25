@@ -38,6 +38,11 @@ class Settings(BaseSettings):
 
     # Database (defaults to local SQLite file in backend/productxchange.db if not overridden)
     DATABASE_URL: str = f"sqlite:///{DEFAULT_SQLITE_PATH}"
+    # Pool tuned for Supabase Free pooler (~15 session clients); override via env when scaling up.
+    DB_POOL_SIZE: int = 8
+    DB_MAX_OVERFLOW: int = 4
+    DB_POOL_TIMEOUT: int = 30
+    DB_POOL_RECYCLE: int = 300
 
     # Redis
     REDIS_URL: str = "redis://redis:6379/0"

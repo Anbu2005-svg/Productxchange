@@ -123,3 +123,22 @@ def test_websocket_broadcast_skips_publish_when_redis_in_backoff():
 
     assert fake_redis.called is False
     assert delivered == [("chat", 1, {"content": "fast"})]
+
+
+def test_db_pool_defaults_safe_for_managed_poolers():
+    from app.core.config import Settings
+    from app.core.database import _is_transaction_pooler
+
+    defaults = Settings(_env_file=None)
+    assert defaults.DB_POOL_SIZE == 8
+    assert defaults.DB_MAX_OVERFLOW == 4
+    assert defaults.DB_POOL_SIZE + defaults.DB_MAX_OVERFLOW <= 15
+    assert defaults.DB_POOL_TIMEOUT == 30
+    assert defaults.DB_POOL_RECYCLE == 300
+
+    assert _is_transaction_pooler(
+        "postgresql+psycopg2://postgres.ref:pwd@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres?sslmode=require"
+    ) is True
+    assert _is_transaction_pooler(
+        "postgresql+psycopg2://postgres.ref:pwd@aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require"
+    ) is False

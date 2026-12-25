@@ -69,7 +69,13 @@ def register_sqlite_functions(dbapi_connection, connection_record=None):
     dbapi_connection.create_function("ST_DWithin", 3, lambda a, b, dist: 1 if _haversine(*_parse_pt(a), *_parse_pt(b)) <= float(dist) else 0)
 
 
+def _is_transaction_pooler(database_url: str) -> bool:
+    """Detect Supabase/PgBouncer transaction pooler URLs (port 6543)."""
+    return ":6543/" in database_url or ":6543?" in database_url or database_url.endswith(":6543")
+
+
 is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+is_tx_pooler = (not is_sqlite) and _is_transaction_pooler(settings.DATABASE_URL)
 if is_sqlite:
     connect_args = {"check_same_thread": False}
     engine_kwargs = {"poolclass": StaticPool} if settings.DATABASE_URL in {"sqlite://", "sqlite:///:memory:"} else {}
@@ -77,17 +83,17 @@ else:
     connect_args = {}
     engine_kwargs = {
         "pool_pre_ping": True,
-        "pool_recycle": 300,
-        "pool_size": 30,
-        "max_overflow": 50,
-        "pool_timeout": 30,
+        "pool_recycle": max(30, settings.DB_POOL_RECYCLE),
+        "pool_size": max(1, settings.DB_POOL_SIZE),
+        "max_overflow": max(0, settings.DB_MAX_OVERFLOW),
+        "pool_timeout": max(5, settings.DB_POOL_TIMEOUT),
     }
 
 engine = create_engine(settings.DATABASE_URL, connect_args=connect_args, **engine_kwargs)
 
 
 def register_pg_session_settings(dbapi_connection, connection_record=None):
-    """Enforces query and idle transaction timeouts to prevent connection starvation under massive concurrency."""
+    """Enforces query and idle transaction timeouts on session-mode Postgres connections."""
     cursor = dbapi_connection.cursor()
     try:
         cursor.execute("SET statement_timeout = '15s';")
@@ -100,7 +106,7 @@ def register_pg_session_settings(dbapi_connection, connection_record=None):
 
 if is_sqlite:
     event.listens_for(engine, "connect")(register_sqlite_functions)
-else:
+elif not is_tx_pooler:
     event.listens_for(engine, "connect")(register_pg_session_settings)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

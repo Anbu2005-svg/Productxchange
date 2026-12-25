@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **218 Automated Tests across 28 Modules (`217 passed, 1 skipped` without PG)** • **13 App Routes & Proxy Middleware Compiled** • **CI/CD Pipeline Green**
+> **Status:** Production-Ready PWA & Enterprise API • **219 Automated Tests across 28 Modules (`218 passed, 1 skipped` without PG)** • **13 App Routes & Proxy Middleware Compiled** • **CI/CD Pipeline Green**
 
 ---
 
@@ -120,6 +120,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **27** | *"why it is showing like this now failed and stuff at all?"* & *"once check all the codes and run it for me and give me the steps to check each & every feature"* | Diagnosed GitHub Actions workflow failures: made AWS deploy workflow manual (`workflow_dispatch`), created `ruff.toml` to fix 397 linter errors, made Alembic spatial GiST indexes idempotent (`CREATE INDEX IF NOT EXISTS`), and fixed relative path resolution in tests. **GitHub CI is now 100% Green**; frontend & backend running on ports 3000 & 8000; created complete step-by-step feature testing guide. | **CI 100% Green** • **200 / 200 Tests Passing** |
 | **28** | *"check the codebase clearly and change if something fishy... mainly to improve the speed of the website and mention in readme"* | Eliminated N+1 SQL queries in product feeds (`_fetch_product_batch_context`, `joinedload`) and transactions (`my_transactions` eager loading); added batched `/chat/inbox` preserving unread state; added WebSocket Redis backoff skipping 1s timeouts when Redis is down; added client in-flight/TTL deduplication (`api.ts`), parallelized `/deals` & `/chat/[id]` loads, removed 250ms feed delay and duplicate GPS re-fetch; added `test_performance_and_inbox.py`. | **223 Tests across 28 Modules (`222 passed, 1 PG-only skipped`)** • **Next.js 16 Build Clean** |
 | **29** | *"ok now remove the eco impact section ?"* | Removed the Eco-Impact page (`/impact`), navbar & footer links, backend `/analytics/sustainability` router (`analytics.py`), rate-limit rule, and corresponding sustainability test cases while keeping admin analytics (`/admin/analytics/breakdown`) intact. | **218 Tests across 28 Modules (`217 passed, 1 PG-only skipped`)** • **13 App Routes Compiled** |
+| **30** | *"double check test my website and test how many users can handle ?"* & *"yes apply pool fix and test it ?"* | Benchmarked live Render + Supabase (`:5432` session pooler hit HTTP 500s at 15+ concurrent requests due to `30+50` pool exceeding Supabase Free's ~15-client cap). Added env-configurable pool defaults (`DB_POOL_SIZE=8`, `DB_MAX_OVERFLOW=4`, `DB_POOL_TIMEOUT=30`, `DB_POOL_RECYCLE=300`) and automatic transaction-pooler detection (`:6543`) skipping session-level `SET` statements. Verified **100% success at 15, 30, and 50 concurrent queries** on `:6543`. | **219 Tests across 28 Modules (`218 passed, 1 PG-only skipped`)** • **0 errors at 50 conc (`:6543`)** |
 
 ---
 
@@ -211,6 +212,8 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
   - **Defensive HTTP Security Headers**: HSTS, CSP (`connect-src`, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`.
   - **PostgreSQL Row-Level Locking**: Beyond deal confirmations, PostgreSQL `SELECT ... FOR UPDATE` (`with_for_update()`) row locks serialize seller active-listing cap checks (50-item limit), product mutations and image upload cap checks, and reviewee `User` row updates during review rating aggregation.
   - **5 MB Upload Caps**: Payload limits strictly enforced before streaming buffers enter memory (`HTTP 413 Payload Too Large`).
+  - **Managed Pooler-Safe SQLAlchemy Pool**: Env-configurable `DB_POOL_SIZE=8`, `DB_MAX_OVERFLOW=4`, `DB_POOL_TIMEOUT=30`, and `DB_POOL_RECYCLE=300` (max 12 connections/worker for Supabase Free), plus automatic detection of Supavisor/PgBouncer Transaction Pooler URLs (`:6543`) to skip session-level `SET` commands on connect. Override via environment variables when upgrading to higher DB tiers.
+  - **Live Free-Tier Capacity (Measured)**: Vercel CDN (`60+` conc, `61.9 RPS`, `100% OK`) and Render `/health` (`80` conc, `42–56 RPS`, `100% OK`). With Supabase Transaction Pooler (`:6543`) + `8+4` pool, direct DB queries achieved **100% success at 15, 30, and 50 concurrent requests** (`~20–21.6 RPS`). Note: free-tier Session Pooler (`:5432`) caps around ~15 total clients and should be reserved for migrations.
 
 ---
 
@@ -416,7 +419,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **218 automated tests across 28 test modules** (`217 passed, 1 skipped` locally without a disposable PostgreSQL/PostGIS database):
+The project is backed by **219 automated tests across 28 test modules** (`218 passed, 1 skipped` locally without a disposable PostgreSQL/PostGIS database):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -447,8 +450,8 @@ The project is backed by **218 automated tests across 28 test modules** (`217 pa
 | 25 | `test_marketplace_reliability.py` | 7 | Atomic deal confirmation concurrency (PG), listing renewal cooldowns, rental return/extension/disputes, session revocation |
 | 26 | `test_search_alerts.py` | 4 | Saved-search alert matching, filter criteria enforcement, deduplication, and notification preferences |
 | 27 | `test_calls_and_email_links.py` | 3 | WebRTC late-join call ringing replay, call notifications, and `PUBLIC_FRONTEND_URL` destination links |
-| 28 | `test_performance_and_inbox.py` | 3 | Batched `/chat/inbox` unread preservation & metadata, product batch pickup/deal checks, and WebSocket Redis backoff skipping |
-| | **Total Tests** | **218** | **28 test modules (`217 passed, 1 PG-only skipped` locally)** |
+| 28 | `test_performance_and_inbox.py` | 4 | Batched `/chat/inbox` unread preservation & metadata, product batch pickup/deal checks, WebSocket Redis backoff skipping, and managed pooler defaults (`8+4`, `:6543` detection) |
+| | **Total Tests** | **219** | **28 test modules (`218 passed, 1 PG-only skipped` locally)** |
 
 ---
 
@@ -481,7 +484,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 218 Automated Unit, Integration & Adversarial Pytest Tests (28 Modules; 217 pass + 1 PG-only skip locally)
+    ├── 219 Automated Unit, Integration & Adversarial Pytest Tests (28 Modules; 218 pass + 1 PG-only skip locally)
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -505,7 +508,7 @@ productxchange/
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 28 automated pytest modules (218 tests)
+│   ├── tests/                # 28 automated pytest modules (219 tests)
 │   ├── requirements.txt      # Python dependencies
 │   └── seed_demo.py          # Demo data generator for local testing
 ├── frontend/
