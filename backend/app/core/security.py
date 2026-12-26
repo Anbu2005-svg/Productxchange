@@ -10,7 +10,8 @@ import time
 import bcrypt
 from fastapi import Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
+import jwt
+from jwt.exceptions import InvalidTokenError as JWTError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -175,10 +176,10 @@ def decode_session(token: str) -> tuple[str, int]:
         )
     try:
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-        user_id: str = payload.get("sub")
+        user_id = payload.get("sub")
         if user_id is None or payload.get("purpose") or not payload.get("jti") or type(payload.get("sv", 0)) is not int:
-            raise JWTError()
-        return user_id, payload.get("sv", 0)
+            raise JWTError("Invalid token payload")
+        return str(user_id), payload.get("sv", 0)
     except JWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

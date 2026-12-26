@@ -34,5 +34,40 @@ variable "frontend_image" {
 }
 
 variable "jwt_secret" {
-  sensitive = true
+  description = "Set via TF_VAR_jwt_secret or Secrets Manager — never commit a real value."
+  sensitive   = true
+}
+
+variable "acm_certificate_arn" {
+  description = "ACM TLS certificate ARN for ALB HTTPS listener."
+  default     = ""
+}
+
+variable "db_url_secret_arn" {
+  description = "AWS Secrets Manager ARN containing DATABASE_URL."
+  default     = ""
+}
+
+variable "jwt_secret_arn" {
+  description = "AWS Secrets Manager ARN containing JWT_SECRET."
+  default     = ""
+}
+
+variable "frontend_origins" {
+  description = "Allowed frontend CORS origins."
+  type        = list(string)
+  default     = ["https://productxchange.vercel.app"]
+}
+
+variable "supabase_url" {
+  default = ""
+}
+
+variable "supabase_bucket" {
+  default = "products"
+}
+
+variable "supabase_key_secret_arn" {
+  description = "AWS Secrets Manager ARN containing SUPABASE_KEY."
+  default     = ""
 }

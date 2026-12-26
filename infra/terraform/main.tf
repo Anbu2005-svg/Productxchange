@@ -37,6 +37,7 @@ resource "aws_db_instance" "postgres" {
   engine_version         = "16"
   instance_class         = "db.t4g.micro"
   allocated_storage      = 20
+  storage_encrypted      = true
   db_name                = "productxchange"
   username               = "productxchange"
   password               = var.db_password
@@ -52,10 +53,10 @@ resource "aws_db_instance" "postgres" {
 resource "aws_s3_bucket" "uploads" { bucket = "productxchange-uploads-${data.aws_caller_identity.me.account_id}" }
 resource "aws_s3_bucket_public_access_block" "uploads" {
   bucket = aws_s3_bucket.uploads.id
-  block_public_acls = true
-  block_public_policy = false
-  ignore_public_acls = true
-  restrict_public_buckets = false
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
 }
 data "aws_caller_identity" "me" {}
 

@@ -5,6 +5,7 @@ import MobileBottomNav from "@/components/MobileBottomNav";
 import PwaInstallPrompt from "@/components/PwaInstallPrompt";
 import OfflineBanner from "@/components/OfflineBanner";
 import PushNotificationBanner from "@/components/PushNotificationBanner";
+import ServiceWorkerRegistrar from "@/components/ServiceWorkerRegistrar";
 import { ToastProvider } from "@/components/Toast";
 
 export const metadata: Metadata = {
@@ -54,22 +55,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="application-name" content="ProductXchange" />
         <meta name="format-detection" content="telephone=no" />
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `
-              if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
-                window.addEventListener('load', function() {
-                  navigator.serviceWorker.register('/sw.js').then(function(reg) {
-                    reg.update();
-                  }).catch(function() {});
-                });
-              }
-            `,
-          }}
-        />
       </head>
       <body className="min-h-screen flex flex-col bg-bg text-text antialiased">
         <ToastProvider>
+          <ServiceWorkerRegistrar />
           <OfflineBanner />
           <PushNotificationBanner />
           <Navbar />

@@ -64,7 +64,7 @@ def parse_pt(pt_str):
 import sqlite3
 import json
 
-sqlite3.register_adapter(list, lambda l: json.dumps(l))
+sqlite3.register_adapter(list, lambda items: json.dumps(items))
 
 # In-memory test engine with StaticPool so all threads and requests share the same DB
 from sqlalchemy.pool import StaticPool

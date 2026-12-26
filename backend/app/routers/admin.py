@@ -131,6 +131,7 @@ def suspend_user(user_id: int, current_admin: User = Depends(get_current_admin),
     if user.is_admin:
         raise HTTPException(status_code=400, detail="Cannot suspend an administrator account.")
     user.is_blocked_flag = True
+    user.session_version = (user.session_version or 0) + 1
     db.commit()
     return {"message": "User suspended"}
 

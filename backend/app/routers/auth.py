@@ -1,3 +1,5 @@
+import json
+import logging
 import os
 import uuid
 import secrets
@@ -11,7 +13,8 @@ from pydantic import BaseModel, Field, ConfigDict, field_validator
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from geoalchemy2.functions import ST_MakePoint, ST_SetSRID
-from jose import jwt, JWTError
+import jwt
+from jwt.exceptions import InvalidTokenError as JWTError
 
 from app.core.database import get_db
 from app.core.config import settings
@@ -54,6 +57,17 @@ class ResetPasswordRequest(BaseModel):
 
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+logger = logging.getLogger("productxchange.auth")
+
+# Precompute dummy bcrypt hash once at startup so unknown-email login avoids extra hashing cost per request
+_DUMMY_PASSWORD_HASH = hash_password("dummy-constant-time-pad")
+
+_EXT_TO_MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
 
 # Redis connection with fallback to in-memory store
 _redis_client = None
@@ -70,8 +84,10 @@ _local_otp_store: dict[str, dict] = {}
 _local_otp_failures: dict[str, dict] = {}  # {phone: {"count": int, "first_at": float}}
 _local_login_attempts: dict[str, dict] = {}
 _local_otp_cooldowns: dict[str, float] = {}  # {phone: last_request_timestamp}
+_local_ws_tickets: dict[str, dict] = {}  # {ticket: {"user_id": int, "sv": int, "expires_at": float}}
 _last_auth_cleanup: float = 0.0
 MAX_AUTH_STORE_SIZE = 20000
+WS_TICKET_TTL_SECONDS = 30
 
 
 def _prune_auth_in_memory_stores(now: float):
@@ -124,6 +140,14 @@ def _prune_auth_in_memory_stores(now: float):
         for k in list(_local_otp_failures.keys())[:len(_local_otp_failures) - MAX_AUTH_STORE_SIZE]:
             _local_otp_failures.pop(k, None)
 
+    # 5. Prune expired WebSocket tickets
+    stale_tickets = [k for k, v in _local_ws_tickets.items() if now > v.get("expires_at", 0)]
+    for k in stale_tickets:
+        _local_ws_tickets.pop(k, None)
+    if len(_local_ws_tickets) > MAX_AUTH_STORE_SIZE:
+        for k in list(_local_ws_tickets.keys())[:len(_local_ws_tickets) - MAX_AUTH_STORE_SIZE]:
+            _local_ws_tickets.pop(k, None)
+
 
 def _read_bounded_upload(file_obj, max_size: int, chunk_size: int = 65536) -> bytes:
     """Streams file upload in bounded chunks to prevent heap exhaustion attacks."""
@@ -156,7 +180,7 @@ def _normalize_phone(phone: Optional[str]) -> Optional[str]:
 
 
 def _set_auth_cookie(response: Response, token: str):
-    is_prod = settings.ENV == "production"
+    is_prod = settings.is_prod_env
     response.set_cookie(
         key="access_token",
         value=token,
@@ -169,7 +193,7 @@ def _set_auth_cookie(response: Response, token: str):
 
 
 def _clear_auth_cookie(response: Response):
-    is_prod = settings.ENV == "production"
+    is_prod = settings.is_prod_env
     response.delete_cookie(
         key="access_token",
         path="/",
@@ -232,11 +256,28 @@ def _check_rate_limit(phone: str):
             entry["attempts"] = 1
 
 
-def _check_login_rate_limit(email: str):
+def _login_attempt_key(email: str, client_ip: str = "unknown") -> str:
+    return f"{email.strip().lower()}|{client_ip}"
+
+
+def _check_login_rate_limit(email: str, client_ip: str = "unknown"):
     now = time.time()
     _prune_auth_in_memory_stores(now)
-    clean_email = email.strip().lower()
-    entry = _local_login_attempts.get(clean_email)
+    key = _login_attempt_key(email, client_ip)
+    if _redis_client:
+        try:
+            ttl = _redis_client.ttl(f"login_lock:{key}")
+            if ttl and ttl > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=f"Too many failed login attempts. Account temporarily locked. Please try again in {int(ttl)} seconds.",
+                )
+            return
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.debug("Redis login lock check fallback: %s", type(exc).__name__)
+    entry = _local_login_attempts.get(key)
     if entry:
         lockout_until = entry.get("lockout_until", 0)
         if now < lockout_until:
@@ -247,11 +288,22 @@ def _check_login_rate_limit(email: str):
             )
 
 
-def _record_login_failure(email: str):
+def _record_login_failure(email: str, client_ip: str = "unknown"):
     now = time.time()
     _prune_auth_in_memory_stores(now)
-    clean_email = email.strip().lower()
-    entry = _local_login_attempts.setdefault(clean_email, {"failures": 0, "first_failure": now, "lockout_until": 0})
+    key = _login_attempt_key(email, client_ip)
+    if _redis_client:
+        try:
+            fail_key = f"login_fail:{key}"
+            count = _redis_client.incr(fail_key)
+            if count == 1:
+                _redis_client.expire(fail_key, 300)
+            if count >= 5:
+                _redis_client.setex(f"login_lock:{key}", 300, "1")
+            return
+        except Exception as exc:
+            logger.debug("Redis login failure record fallback: %s", type(exc).__name__)
+    entry = _local_login_attempts.setdefault(key, {"failures": 0, "first_failure": now, "lockout_until": 0})
     if now - entry.get("first_failure", 0) > 300:
         entry["failures"] = 1
         entry["first_failure"] = now
@@ -262,9 +314,65 @@ def _record_login_failure(email: str):
         entry["lockout_until"] = now + 300  # 5-minute lockout
 
 
-def _record_login_success(email: str):
-    clean_email = email.strip().lower()
-    _local_login_attempts.pop(clean_email, None)
+def _record_login_success(email: str, client_ip: str = "unknown"):
+    key = _login_attempt_key(email, client_ip)
+    if _redis_client:
+        try:
+            _redis_client.delete(f"login_fail:{key}", f"login_lock:{key}")
+        except Exception as exc:
+            logger.debug("Redis login success clear fallback: %s", type(exc).__name__)
+    _local_login_attempts.pop(key, None)
+
+
+def _get_otp_failures(otp_key: str, now: float) -> dict:
+    if _redis_client:
+        try:
+            raw = _redis_client.get(f"otp_fail:{otp_key}")
+            return json.loads(raw) if raw else {"count": 0, "first_at": now}
+        except Exception as exc:
+            logger.debug("Redis OTP failures read fallback: %s", type(exc).__name__)
+    return _local_otp_failures.get(otp_key, {"count": 0, "first_at": now})
+
+
+def _set_otp_failures(otp_key: str, entry: dict):
+    if _redis_client:
+        try:
+            _redis_client.setex(f"otp_fail:{otp_key}", 900, json.dumps(entry))
+            return
+        except Exception as exc:
+            logger.debug("Redis OTP failures write fallback: %s", type(exc).__name__)
+    _local_otp_failures[otp_key] = entry
+
+
+def _clear_otp_failures(otp_key: str):
+    if _redis_client:
+        try:
+            _redis_client.delete(f"otp_fail:{otp_key}")
+        except Exception as exc:
+            logger.debug("Redis OTP failures clear fallback: %s", type(exc).__name__)
+    _local_otp_failures.pop(otp_key, None)
+
+
+def consume_ws_ticket(ticket: str) -> Optional[tuple[int, int]]:
+    """Consume a single-use short-lived WebSocket ticket and return (user_id, session_version)."""
+    if not ticket or len(ticket) > 128:
+        return None
+    if _redis_client:
+        try:
+            key = f"ws_ticket:{ticket}"
+            pipe = _redis_client.pipeline()
+            pipe.get(key)
+            pipe.delete(key)
+            raw, _ = pipe.execute()
+            if raw:
+                data = json.loads(raw)
+                return int(data["user_id"]), int(data["sv"])
+        except Exception as exc:
+            logger.debug("Redis WS ticket consume fallback: %s", type(exc).__name__)
+    entry = _local_ws_tickets.pop(ticket, None)
+    if not entry or time.time() > entry.get("expires_at", 0):
+        return None
+    return int(entry["user_id"]), int(entry["sv"])
 
 
 def _store_otp(phone: str, otp: str):
@@ -323,8 +431,8 @@ def _get_safe_redirect_url(redirect_to: Optional[str], fallback_path: str) -> st
             allowed_origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
         if candidate_origin.rstrip("/") in allowed_origins:
             return redirect_to
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Invalid redirect_to ignored: %s", type(exc).__name__)
     return fallback
 
 
@@ -417,8 +525,8 @@ def send_register_verification_link(payload: EmailLinkRequest, db: Session = Dep
                 return {"message": generic_msg}
             if msg:
                 detail = msg
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Failed to parse Supabase error JSON: %s", type(exc).__name__)
         raise HTTPException(status_code=400, detail=detail)
 
     return {"message": generic_msg}
@@ -542,7 +650,7 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
             raise HTTPException(status_code=400, detail="Please verify your email via verification link before creating an account.")
         otp_key = f"email:{clean_email}"
         now = time.time()
-        failure_entry = _local_otp_failures.get(otp_key, {"count": 0, "first_at": now})
+        failure_entry = _get_otp_failures(otp_key, now)
         if failure_entry.get("count", 0) >= 10:
             _delete_stored_otp(otp_key)
             if now - failure_entry.get("first_at", 0) < 900:
@@ -550,17 +658,17 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail="Too many failed verification attempts. Please try again in 15 minutes.",
                 )
-            _local_otp_failures.pop(otp_key, None)
+            _clear_otp_failures(otp_key)
             failure_entry = {"count": 0, "first_at": now}
 
         expected = _get_stored_otp(otp_key)
         if expected is None or not secrets.compare_digest(expected, payload.email_otp):
             failure_entry["count"] = failure_entry.get("count", 0) + 1
             failure_entry.setdefault("first_at", now)
-            _local_otp_failures[otp_key] = failure_entry
+            _set_otp_failures(otp_key, failure_entry)
             raise HTTPException(status_code=400, detail="Invalid or expired email verification code.")
 
-        _local_otp_failures.pop(otp_key, None)
+        _clear_otp_failures(otp_key)
         _delete_stored_otp(otp_key)
         email_verified = True
         verification_method = "college_email" if clean_email.endswith((".edu", ".ac.in")) else "email_otp"
@@ -595,18 +703,20 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)):
+def login(request: Request, payload: LoginRequest, response: Response, db: Session = Depends(get_db)):
+    from app.core.rate_limit import get_client_ip
     clean_email = payload.email.strip().lower()
-    _check_login_rate_limit(clean_email)
+    client_ip = get_client_ip(request)
+    _check_login_rate_limit(clean_email, client_ip)
 
     user = db.query(User).filter(func.lower(User.email) == clean_email).first()
     if not user:
-        # Constant-time: hash a dummy password to prevent timing side-channel enumeration
-        verify_password(payload.password, hash_password("dummy-constant-time-pad"))
-        _record_login_failure(clean_email)
+        # Constant-time: verify against a precomputed dummy bcrypt hash to avoid timing enumeration and DoS cost
+        verify_password(payload.password, _DUMMY_PASSWORD_HASH)
+        _record_login_failure(clean_email, client_ip)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not verify_password(payload.password, user.password_hash):
-        _record_login_failure(clean_email)
+        _record_login_failure(clean_email, client_ip)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if user.is_blocked_flag:
         raise HTTPException(
@@ -614,10 +724,27 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
             detail="Account is suspended. Please contact administrator.",
         )
 
-    _record_login_success(clean_email)
+    _record_login_success(clean_email, client_ip)
     token = create_access_token(subject=str(user.id), session_version=user.session_version)
     _set_auth_cookie(response, token)
     return TokenResponse(access_token=token)
+
+
+@router.post("/ws-ticket")
+def issue_ws_ticket(user: User = Depends(get_current_user)):
+    """Issues a short-lived, single-use ticket for WebSocket auth so JWTs are not placed in URL query strings."""
+    now = time.time()
+    _prune_auth_in_memory_stores(now)
+    ticket = secrets.token_urlsafe(24)
+    payload = {"user_id": user.id, "sv": user.session_version, "expires_at": now + WS_TICKET_TTL_SECONDS}
+    if _redis_client:
+        try:
+            _redis_client.setex(f"ws_ticket:{ticket}", WS_TICKET_TTL_SECONDS, json.dumps(payload))
+            return {"ticket": ticket, "expires_in": WS_TICKET_TTL_SECONDS}
+        except Exception as exc:
+            logger.debug("Redis WS ticket store fallback: %s", type(exc).__name__)
+    _local_ws_tickets[ticket] = payload
+    return {"ticket": ticket, "expires_in": WS_TICKET_TTL_SECONDS}
 
 
 @router.post("/logout")
@@ -669,7 +796,7 @@ def request_otp(
 def verify_otp(payload: OTPVerifyRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     clean_phone = _normalize_phone(payload.phone) or ""
     now = time.time()
-    failure_entry = _local_otp_failures.get(clean_phone, {"count": 0, "first_at": now})
+    failure_entry = _get_otp_failures(clean_phone, now)
     total_failures = failure_entry.get("count", 0)
 
     # Global failure cap: 10 total attempts per phone across all OTP generations (15-min window)
@@ -681,14 +808,14 @@ def verify_otp(payload: OTPVerifyRequest, user: User = Depends(get_current_user)
                 detail="Too many failed verification attempts. This phone is temporarily locked. Please try again in 15 minutes.",
             )
         # Window expired — reset
-        _local_otp_failures.pop(clean_phone, None)
+        _clear_otp_failures(clean_phone)
         failure_entry = {"count": 0, "first_at": now}
 
     expected = _get_stored_otp(clean_phone)
     if expected is None or not secrets.compare_digest(expected, payload.otp):
         failure_entry["count"] = failure_entry.get("count", 0) + 1
         failure_entry.setdefault("first_at", now)
-        _local_otp_failures[clean_phone] = failure_entry
+        _set_otp_failures(clean_phone, failure_entry)
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
 
     # Verify ownership: only the requesting user can bind this phone
@@ -699,7 +826,7 @@ def verify_otp(payload: OTPVerifyRequest, user: User = Depends(get_current_user)
             detail="This phone number is already associated with another account.",
         )
 
-    _local_otp_failures.pop(clean_phone, None)
+    _clear_otp_failures(clean_phone)
     user.phone = clean_phone
     user.is_verified = True
     user.verification_method = "phone_otp"
@@ -786,7 +913,7 @@ def upload_avatar(file: UploadFile = File(...), user: User = Depends(get_current
         headers = {
             "Authorization": f"Bearer {settings.SUPABASE_KEY}",
             "apikey": settings.SUPABASE_KEY,
-            "Content-Type": file.content_type or "image/jpeg",
+            "Content-Type": _EXT_TO_MIME[ext],
         }
         with httpx.Client(timeout=15.0) as client:
             resp = client.post(supabase_upload_url, headers=headers, content=content)
@@ -894,16 +1021,22 @@ def delete_account(user: User = Depends(get_current_user), db: Session = Depends
     # Soft-remove user listings
     db.query(Product).filter(Product.seller_id == user.id).update({"status": ProductStatus.REMOVED})
 
-    # Anonymize/delete user profile
-    from app.models.notification import MutedNotification, SavedSearch
+    # Anonymize/delete user profile and revoke active sessions & push subscriptions
+    from app.models.notification import MutedNotification, PushSubscription, SavedSearch
+    old_avatar_url = user.avatar_url
     db.query(SavedSearch).filter_by(user_id=user.id).delete()
     db.query(MutedNotification).filter_by(user_id=user.id).delete()
+    db.query(PushSubscription).filter_by(user_id=user.id).delete()
     user.is_blocked_flag = True
+    user.session_version = (user.session_version or 0) + 1
     user.email = f"deleted_{user.id}_{uuid.uuid4().hex[:6]}@deleted.local"
     user.phone = None
     user.full_name = "Deleted Student"
     user.avatar_url = None
     db.commit()
+    if old_avatar_url:
+        from app.routers.products import _delete_storage_file
+        _delete_storage_file(old_avatar_url)
     return {"message": "Account successfully closed and data anonymized."}
 
 
@@ -959,7 +1092,10 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
     if decoded.get("purpose") != "password_reset":
         raise HTTPException(status_code=400, detail="Invalid reset token.")
 
-    user_id = int(decoded.get("sub", 0))
+    try:
+        user_id = int(decoded.get("sub"))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid reset token.")
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User account not found.")

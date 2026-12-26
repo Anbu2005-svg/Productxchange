@@ -19,9 +19,16 @@ from app.services.transaction_service import TransactionService
 router = APIRouter(prefix="/transactions", tags=["transactions"])
 
 
+def _handshake_key() -> bytes:
+    if settings.HANDSHAKE_SECRET:
+        return settings.HANDSHAKE_SECRET.encode("utf-8")
+    # Domain-separate derived signing key so handshake PINs never directly reuse JWT_SECRET
+    return hmac.new(settings.JWT_SECRET.encode("utf-8"), b"px_handshake_key_v1", hashlib.sha256).digest()
+
+
 def _compute_handshake_pin(tx_id: int) -> str:
-    # Keyed HMAC using server secret salt so attackers cannot pre-compute handshake PINs
-    h = hmac.new(settings.JWT_SECRET.encode(), f"px_handshake_{tx_id}".encode(), hashlib.sha256).hexdigest()
+    # Keyed HMAC using domain-separated server secret so attackers cannot pre-compute handshake PINs
+    h = hmac.new(_handshake_key(), f"px_handshake_{tx_id}".encode(), hashlib.sha256).hexdigest()
     return f"{int(h[:6], 16) % 900000 + 100000}"
 
 

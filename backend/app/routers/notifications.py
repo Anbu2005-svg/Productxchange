@@ -206,27 +206,39 @@ def mark_all_read(user: User = Depends(get_current_user), db: Session = Depends(
 async def websocket_notifications(
     websocket: WebSocket,
     token: Optional[str] = Query(None),
+    ticket: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    """Real-time push notifications socket."""
+    """Real-time push notifications socket (supports HttpOnly cookie, single-use ticket, or Bearer token fallback)."""
     from app.core.config import settings
     origin = websocket.headers.get("origin")
-    if origin and origin not in settings.CORS_ORIGINS:
+    allowed_origins = {o.rstrip("/") for o in settings.CORS_ORIGINS}
+    if origin and origin.rstrip("/") not in allowed_origins:
         await websocket.close(code=1008)
         return
     auth_token = token
-    if not auth_token:
+    ticket_identity = None
+    if ticket:
+        from app.routers.auth import consume_ws_ticket
+        ticket_identity = consume_ws_ticket(ticket)
+        if not ticket_identity:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+    elif not auth_token:
         cookie_token = websocket.cookies.get("access_token")
         if cookie_token:
             auth_token = cookie_token[7:] if cookie_token.startswith("Bearer ") else cookie_token
 
-    if not auth_token:
+    if not ticket_identity and not auth_token:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     try:
-        subject, version = decode_session(auth_token)
-        user_id = int(subject)
+        if ticket_identity:
+            user_id, version = ticket_identity
+        else:
+            subject, version = decode_session(auth_token)
+            user_id = int(subject)
         user = db.query(User).filter(User.id == user_id).first()
         if not user or user.is_blocked_flag or user.session_version != version:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
@@ -244,7 +256,10 @@ async def websocket_notifications(
             except asyncio.TimeoutError:
                 packet = None
             try:
-                _, current_version = decode_session(auth_token)
+                if ticket_identity:
+                    current_version = version
+                else:
+                    _, current_version = decode_session(auth_token)
                 current = db.query(User.session_version, User.is_blocked_flag).filter(User.id == user_id).first()
                 if not current or current[0] != current_version or current[1]:
                     await websocket.close(code=1008)

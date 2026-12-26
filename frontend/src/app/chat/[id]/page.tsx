@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { api, getCurrentUserCached, invalidateUnreadChatCache, User, getToken, getAuthToken, API_BASE, Product, resolveImageUrl } from "@/lib/api";
+import { api, getCurrentUserCached, invalidateUnreadChatCache, User, getToken, getWebSocketUrl, Product, resolveImageUrl } from "@/lib/api";
 import VoiceCallModal from "@/components/VoiceCallModal";
 import {
   ArrowLeft,
@@ -99,16 +99,13 @@ export default function ChatThreadPage() {
 
     let ws: WebSocket | null = null;
     let reconnectTimer: any = null;
+    let cancelled = false;
 
-    function connectWs() {
-      if (!token || !conversationId) return;
+    async function connectWs() {
+      if (!token || !conversationId || cancelled) return;
       try {
-        const apiBase = API_BASE;
-        const wsProto = apiBase.startsWith("https") ? "wss" : "ws";
-        const wsHost = apiBase.replace(/^https?:\/\//, "");
-        const authToken = getAuthToken();
-        const qs = authToken ? `?token=${encodeURIComponent(authToken)}` : "";
-        const wsUrl = `${wsProto}://${wsHost}/chat/ws/${conversationId}${qs}`;
+        const wsUrl = await getWebSocketUrl(`/chat/ws/${conversationId}`);
+        if (cancelled) return;
 
         ws = new WebSocket(wsUrl);
         wsRef.current = ws;
@@ -172,6 +169,7 @@ export default function ChatThreadPage() {
     }
 
     return () => {
+      cancelled = true;
       if (pollRef.current) clearInterval(pollRef.current);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibilityChange);

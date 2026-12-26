@@ -118,7 +118,8 @@ def test_web_push_encrypts_and_signs_payload(db, user_a, monkeypatch):
     from app.models.notification import PushSubscription
     from app.services import push_service
 
-    encode = lambda data: base64.urlsafe_b64encode(data).decode().rstrip("=")
+    def encode(data):
+        return base64.urlsafe_b64encode(data).decode().rstrip("=")
     vapid = ec.generate_private_key(ec.SECP256R1())
     client_key = ec.generate_private_key(ec.SECP256R1()).public_key()
     subscription = PushSubscription(

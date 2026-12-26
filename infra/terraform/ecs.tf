@@ -67,11 +67,12 @@ resource "aws_security_group" "frontend" {
 # --- Load balancer ---
 
 resource "aws_lb" "this" {
-  name               = "${var.project_name}-alb"
-  internal           = false
-  load_balancer_type = "application"
-  security_groups    = [aws_security_group.alb.id]
-  subnets            = data.aws_subnets.default.ids
+  name                       = "${var.project_name}-alb"
+  internal                   = false
+  load_balancer_type         = "application"
+  drop_invalid_header_fields = true
+  security_groups            = [aws_security_group.alb.id]
+  subnets                    = data.aws_subnets.default.ids
 }
 
 resource "aws_lb_target_group" "backend" {
@@ -92,7 +93,7 @@ resource "aws_lb_target_group" "frontend" {
   vpc_id      = data.aws_vpc.default.id
   target_type = "ip"
   health_check {
-    path = "/"
+    path = "/login"
   }
 }
 
@@ -102,13 +103,30 @@ resource "aws_lb_listener" "http" {
   protocol          = "HTTP"
 
   default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }
+}
+
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.this.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = var.acm_certificate_arn
+
+  default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.frontend.arn
   }
 }
 
 resource "aws_lb_listener_rule" "api" {
-  listener_arn = aws_lb_listener.http.arn
+  listener_arn = aws_lb_listener.https.arn
   priority     = 100
 
   action {
@@ -118,7 +136,7 @@ resource "aws_lb_listener_rule" "api" {
 
   condition {
     path_pattern {
-      values = ["/auth/*", "/products/*", "/transactions/*", "/chat/*", "/reviews/*", "/reports/*", "/admin/*", "/health"]
+      values = ["/auth/*", "/products/*", "/transactions/*", "/chat/*", "/notifications/*", "/saved-searches/*", "/ai/*", "/uploads/*", "/reviews/*", "/reports/*", "/admin/*", "/health"]
     }
   }
 }
@@ -158,11 +176,15 @@ resource "aws_ecs_task_definition" "backend" {
     portMappings = [{ containerPort = 8000 }]
     environment = [
       { name = "ENV", value = "production" },
-      { name = "DATABASE_URL", value = "postgresql://${var.db_username}:${var.db_password}@${aws_db_instance.postgres.endpoint}/productxchange" },
-      { name = "STORAGE_BACKEND", value = "s3" },
-      { name = "S3_BUCKET", value = aws_s3_bucket.uploads.bucket },
-      { name = "AWS_REGION", value = var.aws_region },
-      { name = "JWT_SECRET", value = var.jwt_secret },
+      { name = "STORAGE_BACKEND", value = "supabase" },
+      { name = "SUPABASE_URL", value = var.supabase_url },
+      { name = "SUPABASE_BUCKET", value = var.supabase_bucket },
+      { name = "CORS_ORIGINS", value = jsonencode(var.frontend_origins) },
+    ]
+    secrets = [
+      { name = "DATABASE_URL", valueFrom = var.db_url_secret_arn },
+      { name = "JWT_SECRET", valueFrom = var.jwt_secret_arn },
+      { name = "SUPABASE_KEY", valueFrom = var.supabase_key_secret_arn },
     ]
     logConfiguration = {
       logDriver = "awslogs"
@@ -183,18 +205,18 @@ resource "aws_ecs_service" "backend" {
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets         = data.aws_subnets.default.ids
-    security_groups = [aws_security_group.backend.id]
-    assign_public_ip = true
+    subnets          = data.aws_subnets.default.ids
+    security_groups  = [aws_security_group.backend.id]
+    assign_public_ip = false
   }
 
   load_balancer {
     target_group_arn = aws_lb_target_group.backend.arn
-    container_name    = "backend"
-    container_port    = 8000
+    container_name   = "backend"
+    container_port   = 8000
   }
 
-  depends_on = [aws_lb_listener.http]
+  depends_on = [aws_lb_listener.https]
 }
 
 resource "aws_ecs_task_definition" "frontend" {
@@ -231,16 +253,16 @@ resource "aws_ecs_service" "frontend" {
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets           = data.aws_subnets.default.ids
-    security_groups   = [aws_security_group.frontend.id]
-    assign_public_ip  = true
+    subnets          = data.aws_subnets.default.ids
+    security_groups  = [aws_security_group.frontend.id]
+    assign_public_ip = false
   }
 
   load_balancer {
     target_group_arn = aws_lb_target_group.frontend.arn
-    container_name    = "frontend"
-    container_port    = 3000
+    container_name   = "frontend"
+    container_port   = 3000
   }
 
-  depends_on = [aws_lb_listener.http]
+  depends_on = [aws_lb_listener.https]
 }

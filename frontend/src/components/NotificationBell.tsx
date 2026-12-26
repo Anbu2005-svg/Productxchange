@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef, useCallback } from "react";
 import Link from "next/link";
-import { api, getToken, getAuthToken, API_BASE } from "@/lib/api";
+import { api, getToken, getWebSocketUrl } from "@/lib/api";
 import { Bell, CheckCheck, MessageSquare, Handshake, CheckCircle2, Star } from "lucide-react";
 
 type NotificationItem = {
@@ -73,16 +73,13 @@ export default function NotificationBell() {
     const token = getToken();
     let ws: WebSocket | null = null;
     let reconnectTimer: any = null;
+    let cancelled = false;
 
-    function connectWs() {
-      if (!token) return;
+    async function connectWs() {
+      if (!token || cancelled) return;
       try {
-        const apiBase = API_BASE;
-        const wsProto = apiBase.startsWith("https") ? "wss" : "ws";
-        const wsHost = apiBase.replace(/^https?:\/\//, "");
-        const authToken = getAuthToken();
-        const qs = authToken ? `?token=${encodeURIComponent(authToken)}` : "";
-        const wsUrl = `${wsProto}://${wsHost}/notifications/ws${qs}`;
+        const wsUrl = await getWebSocketUrl("/notifications/ws");
+        if (cancelled) return;
 
         ws = new WebSocket(wsUrl);
 
@@ -132,6 +129,7 @@ export default function NotificationBell() {
     }
 
     return () => {
+      cancelled = true;
       clearInterval(interval);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibilityChange);

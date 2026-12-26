@@ -100,8 +100,8 @@ class ConnectionManager:
             oldest = next(iter(conns))
             try:
                 await oldest.close(code=1000)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed closing evicted WebSocket: %s", type(exc).__name__)
             conns.discard(oldest)
         conns.add(websocket)
         logger.info(f"WebSocket connected to chat {conversation_id}. Total: {len(conns)}")
@@ -141,8 +141,8 @@ class ConnectionManager:
             oldest = next(iter(conns))
             try:
                 await oldest.close(code=1000)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed closing evicted WebSocket: %s", type(exc).__name__)
             conns.discard(oldest)
         conns.add(websocket)
         logger.info(f"User {user_id} connected to notification WebSocket. Total: {len(conns)}")

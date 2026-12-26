@@ -14,6 +14,7 @@ const nextConfig = {
   async headers() {
     const apiBase = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
     const wsBase = apiBase.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
+    const isProd = process.env.NODE_ENV === "production";
     const csp = [
       "default-src 'self'",
       "script-src 'self' 'unsafe-inline'",
@@ -27,43 +28,35 @@ const nextConfig = {
       "frame-ancestors 'none'",
     ].join("; ");
 
+    const securityHeaders = [
+      { key: "X-Frame-Options", value: "DENY" },
+      { key: "X-Content-Type-Options", value: "nosniff" },
+      { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+      { key: "Permissions-Policy", value: "camera=(self), geolocation=(self), microphone=(self), payment=(), usb=(), display-capture=()" },
+      { key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" },
+      { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
+      { key: "Content-Security-Policy", value: csp },
+    ];
+    if (isProd) {
+      securityHeaders.push({
+        key: "Strict-Transport-Security",
+        value: "max-age=31536000; includeSubDomains; preload",
+      });
+    }
+
     return [
       {
         source: "/:path*",
-        headers: [
-          {
-            key: "X-Frame-Options",
-            value: "DENY",
-          },
-          {
-            key: "X-Content-Type-Options",
-            value: "nosniff",
-          },
-          {
-            key: "Referrer-Policy",
-            value: "strict-origin-when-cross-origin",
-          },
-          {
-            key: "Permissions-Policy",
-            value: "camera=(self), geolocation=(self), microphone=(self), payment=(), usb=(), display-capture=()",
-          },
-          {
-            key: "Strict-Transport-Security",
-            value: "max-age=31536000; includeSubDomains; preload",
-          },
-          {
-            key: "Content-Security-Policy",
-            value: csp,
-          },
-        ],
+        headers: securityHeaders,
       },
     ];
   },
   async rewrites() {
+    const apiBase = (process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000").replace(/\/+$/, "");
     return [
       {
         source: "/uploads/:path*",
-        destination: "http://localhost:8000/uploads/:path*",
+        destination: `${apiBase}/uploads/:path*`,
       },
     ];
   },

@@ -119,7 +119,7 @@ def test_auth_password_reset_flow(client, db, user_a):
     assert res_user.status_code == 200
 
     # 3. Create a valid reset token
-    from jose import jwt
+    import jwt
     reset_token = jwt.encode(
         {"sub": str(user_a.id), "purpose": "password_reset", "h": user_a.password_hash[-10:], "exp": int(time.time()) + 1800},
         settings.JWT_SECRET,

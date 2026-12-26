@@ -49,8 +49,30 @@ class Settings(BaseSettings):
 
     # Auth
     JWT_SECRET: str = "CHANGE_ME_IN_PRODUCTION"
+    HANDSHAKE_SECRET: str = ""
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
+    TRUSTED_PROXIES: Union[list[str], str] = ["127.0.0.1", "::1", "localhost", "testclient"]
+
+    @field_validator("TRUSTED_PROXIES", mode="before")
+    @classmethod
+    def parse_trusted_proxies(cls, v):
+        if isinstance(v, list):
+            return v
+        if not v or not isinstance(v, str) or not v.strip():
+            return ["127.0.0.1", "::1", "localhost", "testclient"]
+        s = v.strip()
+        if s.startswith("["):
+            return json.loads(s)
+        return [ip.strip() for ip in s.split(",") if ip.strip()]
+
+    @property
+    def is_dev_env(self) -> bool:
+        return self.ENV.strip().lower() in ("development", "dev", "test", "testing")
+
+    @property
+    def is_prod_env(self) -> bool:
+        return self.ENV.strip().lower() in ("production", "prod", "staging")
 
     # Storage (Standardized exclusively on Supabase BaaS Cloud Storage with Local Fallback)
     STORAGE_BACKEND: str = "supabase"  # "supabase" or "local"

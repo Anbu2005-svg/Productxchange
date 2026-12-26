@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from typing import Optional
 import json
 import time
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.config import settings
 from app.core.security import get_current_user, decode_session, is_safe_image_url
-from app.core.rate_limit import rate_limit_dependency
+from app.core.rate_limit import rate_limit_dependency, check_rate_limit
 from app.core.websocket import manager
 from app.models.user import User
 from app.models.message import Conversation, Message
@@ -17,6 +18,8 @@ from app.models.report import Block
 from app.schemas.transaction import MessageCreate
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+logger = logging.getLogger("productxchange.chat")
+MAX_WS_MESSAGE_LENGTH = 5000
 
 
 def _blocked_between(db: Session, a: int, b: int) -> bool:
@@ -323,27 +326,38 @@ async def websocket_chat(
     websocket: WebSocket,
     conversation_id: int,
     token: Optional[str] = Query(None),
+    ticket: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    """Real-time bi-directional chat socket."""
-    # Allow authentication via query param OR secure HttpOnly cookie
+    """Real-time bi-directional chat socket (supports HttpOnly cookie, single-use ticket, or Bearer token fallback)."""
     origin = websocket.headers.get("origin")
-    if origin and origin not in settings.CORS_ORIGINS:
+    allowed_origins = {o.rstrip("/") for o in settings.CORS_ORIGINS}
+    if origin and origin.rstrip("/") not in allowed_origins:
         await websocket.close(code=1008)
         return
     auth_token = token
-    if not auth_token:
+    ticket_identity = None
+    if ticket:
+        from app.routers.auth import consume_ws_ticket
+        ticket_identity = consume_ws_ticket(ticket)
+        if not ticket_identity:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+    elif not auth_token:
         cookie_token = websocket.cookies.get("access_token")
         if cookie_token:
             auth_token = cookie_token[7:] if cookie_token.startswith("Bearer ") else cookie_token
 
-    if not auth_token:
+    if not ticket_identity and not auth_token:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     try:
-        subject, version = decode_session(auth_token)
-        user_id = int(subject)
+        if ticket_identity:
+            user_id, version = ticket_identity
+        else:
+            subject, version = decode_session(auth_token)
+            user_id = int(subject)
         user = db.query(User).filter(User.id == user_id).first()
         if not user or user.is_blocked_flag or user.session_version != version:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
@@ -366,7 +380,6 @@ async def websocket_chat(
     last_msg_time = 0.0
     recent_msg_count = 0
     last_typing_time = 0.0
-    last_call_offer_time = 0.0
     last_signal_window = 0.0
     recent_signal_count = 0
 
@@ -378,7 +391,10 @@ async def websocket_chat(
             except asyncio.TimeoutError:
                 packet = None
             try:
-                _, current_version = decode_session(auth_token)
+                if ticket_identity:
+                    current_version = version
+                else:
+                    _, current_version = decode_session(auth_token)
                 current = db.query(User.session_version, User.is_blocked_flag).filter(User.id == user_id).first()
                 if not current or current[0] != current_version or current[1]:
                     await websocket.close(code=1008)
@@ -393,7 +409,10 @@ async def websocket_chat(
             raw = packet
             try:
                 data = json.loads(raw)
-            except Exception:
+            except (json.JSONDecodeError, ValueError) as exc:
+                logger.debug("Ignored malformed WS chat payload: %s", type(exc).__name__)
+                continue
+            if not isinstance(data, dict):
                 continue
 
             if data.get("type") == "ping":
@@ -444,9 +463,8 @@ async def websocket_chat(
                     forward_payload["remaining_ms"] = min(60000, max(0, data["remaining_ms"]))
 
                 if signal == "offer":
-                    now = time.time()
-                    if now - last_call_offer_time >= 10.0:
-                        last_call_offer_time = now
+                    call_allowed, _ = check_rate_limit(f"ws_call_offer:{conversation_id}:{user_id}", 1, 10)
+                    if call_allowed:
                         from app.routers.notifications import create_notification
                         caller_name = user.full_name or f"Student #{user.id}"
                         create_notification(
@@ -475,6 +493,9 @@ async def websocket_chat(
 
             content = (data.get("content") or "").strip().replace("\x00", "")
             if not content:
+                continue
+            if len(content) > MAX_WS_MESSAGE_LENGTH:
+                await websocket.send_text(json.dumps({"error": f"Message exceeds maximum length of {MAX_WS_MESSAGE_LENGTH} characters."}))
                 continue
 
             image_url = data.get("image_url")

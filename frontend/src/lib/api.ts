@@ -49,6 +49,20 @@ export function getAuthToken(): string | null {
   }
 }
 
+export async function getWebSocketUrl(path: string): Promise<string> {
+  const wsProto = API_BASE.startsWith("https") ? "wss" : "ws";
+  const wsHost = API_BASE.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  try {
+    const res = await api("/auth/ws-ticket", { method: "POST" });
+    if (res?.ticket) {
+      return `${wsProto}://${wsHost}${cleanPath}?ticket=${encodeURIComponent(res.ticket)}`;
+    }
+  } catch {}
+  // Fallback to cookie-authenticated WebSocket upgrade (no JWT in URL query string)
+  return `${wsProto}://${wsHost}${cleanPath}`;
+}
+
 export function removeToken() {
   if (typeof window === "undefined") return;
   invalidateClientCaches();

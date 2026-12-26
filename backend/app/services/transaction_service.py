@@ -91,8 +91,10 @@ class TransactionService:
                     subject=f"[ProductXchange] {subject}",
                     text_content=f"Hello,\n\n{message}\n\nView deal details at {settings.frontend_link('/deals')}\n\n— ProductXchange Campus Platform"
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            __import__("logging").getLogger("productxchange.transactions").debug(
+                "Skipped transaction email notification: %s", type(exc).__name__
+            )
 
     def accept(self, tx: Transaction, actor_id: int) -> Transaction:
         self._assert_transition(tx.state, TransactionState.ACCEPTED)

@@ -416,3 +416,128 @@ def test_px_sec_10_admin_csv_export_endpoint(client, user_a, db):
     assert "http://localhost:8000/admin/export" not in frontend_admin_page
     assert "${API_BASE}/admin/export/${resource}" in frontend_admin_page
     assert 'credentials: "include"' in frontend_admin_page
+
+
+# ============================================================================
+# PX-SEC-11: Regression tests for hardening batch (WS tickets, caps, logging, lockouts)
+# ============================================================================
+
+def test_px_sec_11_malformed_reset_token_sub_returns_400(client):
+    import jwt
+    from app.core.config import settings
+    token = jwt.encode(
+        {"sub": "not-an-integer", "purpose": "password_reset"},
+        settings.JWT_SECRET,
+        algorithm=settings.JWT_ALGORITHM,
+    )
+    res = client.post("/auth/reset-password", json={"token": token, "new_password": "NewPassword123!"})
+    assert res.status_code == 400
+
+
+def test_px_sec_11_ws_ticket_single_use_and_auth(client, db, user_a, user_b, auth_headers_a):
+    t_res = client.post("/auth/ws-ticket", headers=auth_headers_a)
+    assert t_res.status_code == 200
+    ticket = t_res.json()["ticket"]
+    assert ticket
+
+    with client.websocket_connect(f"/notifications/ws?ticket={ticket}") as ws:
+        ws.send_text("ping")
+        assert ws.receive_text() == "pong"
+
+    # Second reuse of same single-use ticket must be rejected
+    with pytest.raises(Exception):
+        with client.websocket_connect(f"/notifications/ws?ticket={ticket}"):
+            pass
+
+
+def test_px_sec_11_ws_chat_message_length_capped(client, db, user_a, user_b, auth_headers_a):
+    convo = client.post(f"/chat/conversations/start?other_user_id={user_b.id}", headers=auth_headers_a).json()
+    cid = convo["conversation_id"]
+    ticket = client.post("/auth/ws-ticket", headers=auth_headers_a).json()["ticket"]
+    with client.websocket_connect(f"/chat/ws/{cid}?ticket={ticket}") as ws:
+        ws.send_text(__import__("json").dumps({"content": "A" * 6000}))
+        reply = __import__("json").loads(ws.receive_text())
+        assert "error" in reply
+        assert "5000" in reply["error"]
+
+
+def test_px_sec_11_invalid_3d_angle_writes_no_orphan_file(client, db, user_a, auth_headers_a, tmp_path, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "STORAGE_BACKEND", "local")
+    monkeypatch.setattr(settings, "LOCAL_STORAGE_DIR", str(tmp_path))
+    p = Product(
+        title="Angle Test Item",
+        category="Other",
+        condition="Good",
+        price=100.0,
+        transaction_type=TransactionType.BUY,
+        seller_id=user_a.id,
+        status=ProductStatus.ACTIVE,
+    )
+    db.add(p)
+    db.commit()
+    db.refresh(p)
+
+    valid_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    res = client.post(
+        f"/products/{p.id}/images?angle=invalid_side",
+        headers=auth_headers_a,
+        files={"file": ("ok.png", valid_png, "image/png")},
+    )
+    assert res.status_code == 400
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_px_sec_11_suspend_and_delete_bump_session_version(client, db, user_a, auth_headers_a):
+    user_b_obj = User(
+        email="target_suspend@college.edu",
+        password_hash=hash_password("Password123!"),
+        full_name="Target",
+        is_verified=True,
+    )
+    db.add(user_b_obj)
+    db.commit()
+    db.refresh(user_b_obj)
+    old_sv = user_b_obj.session_version
+
+    user_a.is_admin = True
+    db.commit()
+    res = client.post(f"/admin/users/{user_b_obj.id}/suspend", headers=auth_headers_a)
+    assert res.status_code == 200
+    db.refresh(user_b_obj)
+    assert user_b_obj.is_blocked_flag is True
+    assert user_b_obj.session_version == old_sv + 1
+
+    # Even if unsuspended, old JWTs remain revoked because session_version incremented
+    res_un = client.post(f"/admin/users/{user_b_obj.id}/unsuspend", headers=auth_headers_a)
+    assert res_un.status_code == 200
+    old_token = create_access_token(subject=str(user_b_obj.id), session_version=old_sv)
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {old_token}"}).status_code == 401
+
+
+def test_px_sec_11_request_id_sanitized_and_redis_zadd_unique(client):
+    evil_id = "bad\r\nid" + ("x" * 100)
+    res = client.get("/health", headers={"X-Request-ID": evil_id})
+    assert res.status_code == 200
+    rid = res.headers.get("X-Request-ID", "")
+    assert rid != evil_id
+    assert len(rid) <= 64
+    assert "\r" not in rid and "\n" not in rid
+
+    # Verify Redis sliding-window rate limiter uses unique zadd members
+    from unittest.mock import MagicMock
+    from app.core import rate_limit
+    fake_pipe = MagicMock()
+    fake_pipe.execute.return_value = [0, 1, 1, True]
+    fake_redis = MagicMock()
+    fake_redis.pipeline.return_value = fake_pipe
+    old_r = rate_limit._redis
+    rate_limit._redis = fake_redis
+    try:
+        allowed, _ = rate_limit.check_rate_limit("k_test", 10, 60)
+        assert allowed is True
+        zadd_arg = fake_pipe.zadd.call_args[0][1]
+        member = next(iter(zadd_arg.keys()))
+        assert ":" in member
+    finally:
+        rate_limit._redis = old_r

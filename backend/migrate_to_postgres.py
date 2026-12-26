@@ -69,10 +69,10 @@ def migrate(target_url: str):
         pg_engine = create_engine(target_url, pool_pre_ping=True)
         with pg_engine.connect() as conn:
             version = conn.execute(text("SELECT version();")).scalar()
-            print(f"      Connected successfully!")
+            print("      Connected successfully!")
             print(f"      Server: {version[:60]}...")
     except Exception as e:
-        print(f"\n❌ ERROR: Could not connect to PostgreSQL database:")
+        print("\n❌ ERROR: Could not connect to PostgreSQL database:")
         print(f"   {e}")
         print("\nPlease check your connection URL, credentials, host, and SSL settings.")
         sys.exit(1)

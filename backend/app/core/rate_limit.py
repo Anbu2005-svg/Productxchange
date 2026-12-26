@@ -1,8 +1,11 @@
+import logging
 import time
-from typing import Optional
+from uuid import uuid4
 from fastapi import Request, HTTPException, status
 
 from app.core.config import settings
+
+logger = logging.getLogger("productxchange.rate_limit")
 
 # Redis connection with fallback to in-memory store
 _redis = None
@@ -18,8 +21,8 @@ _local_rate_store: dict[str, list[float]] = {}
 _last_cleanup: float = 0.0
 MAX_RATE_STORE_SIZE = 50000
 
-# Set of IPs considered trusted reverse proxies (e.g. Nginx, local Docker network)
-TRUSTED_PROXIES = {"127.0.0.1", "::1", "localhost", "testclient"}
+# Set of IPs considered trusted reverse proxies (override via TRUSTED_PROXIES env var)
+TRUSTED_PROXIES = set(settings.TRUSTED_PROXIES)
 
 
 def _prune_expired_rate_store(now: float):
@@ -51,12 +54,13 @@ def get_client_ip(request: Request) -> str:
     """Extract client IP, honoring the rightmost untrusted X-Forwarded-For hop from a trusted proxy."""
     direct_ip = request.client.host if request.client else "unknown"
     # Only honor X-Forwarded-For if direct peer is trusted
-    if direct_ip in TRUSTED_PROXIES:
+    trusted = TRUSTED_PROXIES | set(settings.TRUSTED_PROXIES)
+    if direct_ip in trusted:
         forwarded = request.headers.get("X-Forwarded-For")
         if forwarded:
             hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
             for hop in reversed(hops):
-                if hop not in TRUSTED_PROXIES:
+                if hop not in trusted:
                     return hop
             if hops:
                 return hops[-1]
@@ -79,7 +83,8 @@ def check_rate_limit(
         try:
             pipe = _redis.pipeline()
             pipe.zremrangebyscore(key, 0, cutoff)
-            pipe.zadd(key, {str(now): now})
+            # Unique member per request prevents same-timestamp collisions from undercounting bursts
+            pipe.zadd(key, {f"{now}:{uuid4().hex}": now})
             pipe.zcard(key)
             pipe.expire(key, window_seconds)
             results = pipe.execute()
@@ -87,8 +92,8 @@ def check_rate_limit(
             if count > max_requests:
                 return False, window_seconds
             return True, 0
-        except Exception:
-            pass  # Fall back to in-memory
+        except Exception as exc:
+            logger.debug("Redis rate limit fallback triggered: %s", type(exc).__name__)
 
     # In-memory store
     _prune_expired_rate_store(now)

@@ -46,12 +46,10 @@ function GoogleIcon() {
 }
 
 const PENDING_SIGNUP_KEY = "px_pending_signup";
-const PENDING_SIGNUP_PW_KEY = "px_pending_signup_pw";
 const PENDING_SIGNUP_TTL_MS = 15 * 60 * 1000;
 
 interface PendingSignupData {
   email: string;
-  password?: string;
   full_name: string;
   college?: string | null;
   expiresAt?: number;
@@ -66,9 +64,6 @@ function savePendingSignup(data: Omit<PendingSignupData, "expiresAt">) {
       expiresAt: Date.now() + PENDING_SIGNUP_TTL_MS,
     };
     localStorage.setItem(PENDING_SIGNUP_KEY, JSON.stringify(payload));
-    if (data.password) {
-      sessionStorage.setItem(PENDING_SIGNUP_PW_KEY, data.password);
-    }
   } catch {}
 }
 
@@ -79,11 +74,9 @@ function loadPendingSignup(): PendingSignupData | null {
     const parsed = JSON.parse(raw) as PendingSignupData;
     if (parsed.expiresAt && Date.now() > parsed.expiresAt) {
       localStorage.removeItem(PENDING_SIGNUP_KEY);
-      sessionStorage.removeItem(PENDING_SIGNUP_PW_KEY);
       return null;
     }
-    const pw = sessionStorage.getItem(PENDING_SIGNUP_PW_KEY) || undefined;
-    return { ...parsed, password: pw };
+    return parsed;
   } catch {
     return null;
   }
@@ -92,7 +85,6 @@ function loadPendingSignup(): PendingSignupData | null {
 function clearPendingSignup() {
   try {
     localStorage.removeItem(PENDING_SIGNUP_KEY);
-    sessionStorage.removeItem(PENDING_SIGNUP_PW_KEY);
   } catch {}
 }
 
@@ -171,28 +163,6 @@ export default function RegisterPage() {
             const verifiedEmail = (res.email || "").trim().toLowerCase();
             const pending = loadPendingSignup();
 
-            if (
-              pending &&
-              pending.email?.trim().toLowerCase() === verifiedEmail &&
-              pending.password &&
-              pending.full_name
-            ) {
-              try {
-                await completeRegistration(
-                  {
-                    email: verifiedEmail,
-                    password: pending.password,
-                    full_name: pending.full_name,
-                    college: pending.college,
-                  },
-                  accessToken
-                );
-                return;
-              } catch (err: any) {
-                setError(err.message || "Registration failed");
-              }
-            }
-
             setSupabaseAccessToken(accessToken);
             setForm((prev) => ({
               ...prev,
@@ -201,7 +171,7 @@ export default function RegisterPage() {
               college: prev.college || pending?.college || "",
             }));
             setStep("complete");
-            showToast("Email verified! Confirm your password and click Create account.", "success");
+            showToast("Email verified! Enter your password and click Create account.", "success");
           })
           .catch((err: any) => {
             setError(err.message || "Verification link expired or invalid. Please request a new one.");
@@ -250,7 +220,6 @@ export default function RegisterPage() {
       savePendingSignup({
         email: form.email.trim().toLowerCase(),
         full_name: form.full_name.trim(),
-        password: form.password,
         college: form.college.trim() || null,
       });
       await api("/auth/register/send-link", {

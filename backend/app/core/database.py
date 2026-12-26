@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 import sqlite3
 from sqlalchemy import create_engine, event
@@ -11,6 +12,7 @@ from sqlalchemy.types import ARRAY
 from app.core.config import settings
 
 Base = declarative_base()
+logger = logging.getLogger("productxchange.database")
 
 # SQLite shims for Geography and ARRAY types (enables local execution without Docker)
 @compiles(Geography, "sqlite")
@@ -98,8 +100,8 @@ def register_pg_session_settings(dbapi_connection, connection_record=None):
     try:
         cursor.execute("SET statement_timeout = '15s';")
         cursor.execute("SET idle_in_transaction_session_timeout = '30s';")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Skipped PG session timeout setup: %s", type(exc).__name__)
     finally:
         cursor.close()
 
@@ -213,11 +215,11 @@ def ensure_schema_migrations():
             for idx_sql in index_sqls:
                 try:
                     conn.execute(text(idx_sql))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Skipped optional index creation: %s", type(exc).__name__)
             conn.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Schema migration helper skipped: %s", type(exc).__name__)
 
 
 # Note: init_db() is called by the application entrypoint (main.py) to prevent redundant double initialization during imports/tests.

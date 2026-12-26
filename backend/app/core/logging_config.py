@@ -1,12 +1,14 @@
 import json
 import logging
+import re
 import sys
 import time
-from typing import Any, Dict
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 import uuid
+
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 # Configure standard JSON structured logger
 logger = logging.getLogger("productxchange")
@@ -27,7 +29,8 @@ class StructuredLoggingMiddleware(BaseHTTPMiddleware):
     - Logs JSON metadata with path, status_code, client_ip, and latency_ms
     """
     async def dispatch(self, request: Request, call_next) -> Response:
-        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+        raw_request_id = (request.headers.get("X-Request-ID") or "").strip()
+        request_id = raw_request_id if _SAFE_REQUEST_ID_RE.match(raw_request_id) else str(uuid.uuid4())
         start_time = time.perf_counter()
 
         client_ip = request.client.host if request.client else "unknown"

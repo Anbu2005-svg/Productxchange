@@ -487,8 +487,10 @@ def recommended_products(
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp"}
+_EXT_TO_IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
 MAX_IMAGE_SIZE = 5 * 1024 * 1024  # 5 MB
 VALID_3D_ANGLES = {"front", "right", "back", "left", "top", "bottom"}
+_products_logger = __import__("logging").getLogger("productxchange.products")
 
 
 def _is_safe_image_url(url: str) -> bool:
@@ -505,8 +507,8 @@ def _delete_storage_file(u: str):
         if os.path.isfile(fpath):
             try:
                 os.remove(fpath)
-            except Exception:
-                pass
+            except Exception as exc:
+                _products_logger.debug("Failed to remove local upload %s: %s", fname, type(exc).__name__)
     elif settings.STORAGE_BACKEND == "supabase" and settings.SUPABASE_URL and settings.SUPABASE_KEY:
         try:
             base_url = settings.SUPABASE_URL.rstrip("/")
@@ -521,8 +523,8 @@ def _delete_storage_file(u: str):
                 import httpx
                 with httpx.Client(timeout=10.0) as client:
                     client.delete(del_url, headers=headers)
-        except Exception:
-            pass
+        except Exception as exc:
+            _products_logger.debug("Failed to delete remote storage file: %s", type(exc).__name__)
 
 
 def _validate_image_bytes(data: bytes, ext: str) -> bool:
@@ -700,8 +702,8 @@ def delete_product(product_id: int, user: User = Depends(get_current_user), db: 
             urls = product.image_urls if isinstance(product.image_urls, list) else json.loads(product.image_urls)
             for u in urls:
                 _delete_storage_file(u)
-        except Exception:
-            pass
+        except Exception as exc:
+            _products_logger.debug("Failed to clean up listing images: %s", type(exc).__name__)
 
     db.commit()
     return {"message": "Listing removed"}
@@ -806,6 +808,15 @@ def upload_image(
     if len(current_images) >= 10:
         raise HTTPException(status_code=400, detail="Maximum 10 images allowed per listing")
 
+    clean_angle: Optional[str] = None
+    if angle and angle.strip():
+        clean_angle = angle.strip().lower()
+        if clean_angle not in VALID_3D_ANGLES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid 3D angle '{clean_angle}'. Allowed angles: {', '.join(sorted(VALID_3D_ANGLES))}",
+            )
+
     filename = file.filename or "image.jpg"
     ext = os.path.splitext(filename)[1].lower()
     if ext not in ALLOWED_IMAGE_EXTENSIONS:
@@ -833,7 +844,7 @@ def upload_image(
         headers = {
             "Authorization": f"Bearer {settings.SUPABASE_KEY}",
             "apikey": settings.SUPABASE_KEY,
-            "Content-Type": file.content_type or "image/jpeg",
+            "Content-Type": _EXT_TO_IMAGE_MIME[ext],
         }
         with httpx.Client(timeout=15.0) as client:
             resp = client.post(supabase_upload_url, headers=headers, content=content)
@@ -850,13 +861,7 @@ def upload_image(
     product.image_urls = current_images + [url]
 
     # If angle was provided, register it in image_angles for 3D model
-    if angle and angle.strip():
-        clean_angle = angle.strip().lower()
-        if clean_angle not in VALID_3D_ANGLES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid 3D angle '{clean_angle}'. Allowed angles: {', '.join(sorted(VALID_3D_ANGLES))}",
-            )
+    if clean_angle:
         angles = {}
         if product.image_angles:
             try:

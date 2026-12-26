@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **219 Automated Tests across 28 Modules (`218 passed, 1 skipped` without PG)** • **13 App Routes & Proxy Middleware Compiled** • **CI/CD Pipeline Green**
+> **Status:** Production-Ready PWA & Enterprise API • **225 Automated Tests across 28 Modules (`224 passed, 1 skipped` without PG)** • **13 App Routes & Proxy Middleware Compiled** • **0 Dependency CVEs & CI/CD Green**
 
 ---
 
@@ -121,6 +121,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **28** | *"check the codebase clearly and change if something fishy... mainly to improve the speed of the website and mention in readme"* | Eliminated N+1 SQL queries in product feeds (`_fetch_product_batch_context`, `joinedload`) and transactions (`my_transactions` eager loading); added batched `/chat/inbox` preserving unread state; added WebSocket Redis backoff skipping 1s timeouts when Redis is down; added client in-flight/TTL deduplication (`api.ts`), parallelized `/deals` & `/chat/[id]` loads, removed 250ms feed delay and duplicate GPS re-fetch; added `test_performance_and_inbox.py`. | **223 Tests across 28 Modules (`222 passed, 1 PG-only skipped`)** • **Next.js 16 Build Clean** |
 | **29** | *"ok now remove the eco impact section ?"* | Removed the Eco-Impact page (`/impact`), navbar & footer links, backend `/analytics/sustainability` router (`analytics.py`), rate-limit rule, and corresponding sustainability test cases while keeping admin analytics (`/admin/analytics/breakdown`) intact. | **218 Tests across 28 Modules (`217 passed, 1 PG-only skipped`)** • **13 App Routes Compiled** |
 | **30** | *"double check test my website and test how many users can handle ?"* & *"yes apply pool fix and test it ?"* | Benchmarked live Render + Supabase (`:5432` session pooler hit HTTP 500s at 15+ concurrent requests due to `30+50` pool exceeding Supabase Free's ~15-client cap). Added env-configurable pool defaults (`DB_POOL_SIZE=8`, `DB_MAX_OVERFLOW=4`, `DB_POOL_TIMEOUT=30`, `DB_POOL_RECYCLE=300`) and automatic transaction-pooler detection (`:6543`) skipping session-level `SET` statements. Verified **100% success at 15, 30, and 50 concurrent queries** on `:6543`. | **219 Tests across 28 Modules (`218 passed, 1 PG-only skipped`)** • **0 errors at 50 conc (`:6543`)** |
+| **31** | *"ok do all mentioned tests ?"* & *"ok /goal finish all the issues mentioned above step by step"* | Completed full security hardening sweep (`pip-audit`, `npm audit`, `Semgrep`, `Bandit`, `Ruff`, manual review & isolated sandbox QA): migrated `python-jose` → **`PyJWT>=2.10.0`** and bumped `pytest>=9.0.3`, ran `npm audit fix`, removed `pickle` in `recommendation.py`, added single-use `/auth/ws-ticket` auth for browser WebSockets, capped WS chat messages at 5,000 chars, normalized WS `Origin` checks, validated 3D `angle` before upload, fixed malformed `reset-password` `sub` (`400`), bumped `session_version` on suspend/delete, added Redis-backed `(email, ip)` login lockout, unique Redis `zadd` rate-limit members, sanitized `X-Request-ID`, domain-separated handshake PIN HMAC key, extracted inline SW script, removed plaintext signup password from `sessionStorage`, fixed silent `except: pass` blocks, hardened Dockerfiles (`USER`, `HEALTHCHECK`, `NEXT_PUBLIC_API_BASE` build arg), `docker-compose.yml`, and Terraform (`ecs.tf`, `rds.tf`, `s3.tf`), and fixed 4 Ruff issues outside `app/`. | **225 Tests (`224 passed, 1 skipped`)** • **0 CVEs (`pip-audit` & `npm audit`)** • **0 Semgrep / 0 real Bandit findings** |
 
 ---
 
@@ -419,14 +420,14 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **219 automated tests across 28 test modules** (`218 passed, 1 skipped` locally without a disposable PostgreSQL/PostGIS database):
+The project is backed by **225 automated tests across 28 test modules** (`224 passed, 1 skipped` locally without a disposable PostgreSQL/PostGIS database):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
 | 1 | `test_deep_security_and_edge_cases.py` | 19 | AI binary magic bytes, chat SSRF/CRLF defenses, double-party completion, geospatial bounds, forgot-password rate limits, CSV injection defense, two-way block isolation, multi-campus query filtering |
 | 2 | `test_full_platform_feature_matrix.py` | 28 | End-to-end integration across all platform features: auth, 50-item caps, 24h bump cooldowns, 3D photo ingestion, Handshake PINs, circular rental returns, chat, trust, moderation, and concurrency |
 | 3 | `test_pwa_and_mobile_suite.py` | 5 | W3C manifest compliance, Service Worker v2 caching rules, offline fallback page, valid PNG icon headers, mobile navigation components |
-| 4 | `test_security_audit_remediations.py` | 9 | Geospatial trilateration defenses, state race locking, OTP canonicalization, counterparty cancel authorization, push SSRF gateway allowlists, root-agnostic paths |
+| 4 | `test_security_audit_remediations.py` | 15 | Geospatial trilateration defenses, state race locking, OTP canonicalization, counterparty cancel authorization, push SSRF gateway allowlists, malformed reset token `400`, single-use WS tickets, WS 5,000-char cap, invalid `angle` orphan defense, suspend `session_version` bump, sanitized `X-Request-ID`, unique Redis `zadd` members |
 | 5 | `test_audit_improvements_and_features.py` | 5 | Circular rental return lifecycle, counterparty confirmations, student saved items/watchlist, memory-safe streaming exports, CORS configuration |
 | 6 | `test_hacker_penetration_suite.py` | 12 | Zero-day defenses: blocking mutations on SOLD items, auto-cancelling orphaned negotiations, blocking spoofed product IDs in chat, brute-force PIN rate limits, formula injection |
 | 7 | `test_adversarial_security_suite.py` | 13 | Rug-pull listing deletions, ghost product messaging, suspended account access lockout, algorithm-none JWT bypasses, stored XSS prevention |
@@ -451,7 +452,7 @@ The project is backed by **219 automated tests across 28 test modules** (`218 pa
 | 26 | `test_search_alerts.py` | 4 | Saved-search alert matching, filter criteria enforcement, deduplication, and notification preferences |
 | 27 | `test_calls_and_email_links.py` | 3 | WebRTC late-join call ringing replay, call notifications, and `PUBLIC_FRONTEND_URL` destination links |
 | 28 | `test_performance_and_inbox.py` | 4 | Batched `/chat/inbox` unread preservation & metadata, product batch pickup/deal checks, WebSocket Redis backoff skipping, and managed pooler defaults (`8+4`, `:6543` detection) |
-| | **Total Tests** | **219** | **28 test modules (`218 passed, 1 PG-only skipped` locally)** |
+| | **Total Tests** | **225** | **28 test modules (`224 passed, 1 PG-only skipped` locally)** |
 
 ---
 
@@ -484,7 +485,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 219 Automated Unit, Integration & Adversarial Pytest Tests (28 Modules; 218 pass + 1 PG-only skip locally)
+    ├── 225 Automated Unit, Integration & Adversarial Pytest Tests (28 Modules; 224 pass + 1 PG-only skip locally)
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -508,7 +509,7 @@ productxchange/
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 28 automated pytest modules (219 tests)
+│   ├── tests/                # 28 automated pytest modules (225 tests)
 │   ├── requirements.txt      # Python dependencies
 │   └── seed_demo.py          # Demo data generator for local testing
 ├── frontend/

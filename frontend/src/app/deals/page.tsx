@@ -5,7 +5,7 @@ import Link from "next/link";
 import {
   api,
   getCurrentUserCached,
-  getAuthToken,
+  getWebSocketUrl,
   Transaction,
   resolveImageUrl,
   User,
@@ -107,15 +107,13 @@ export default function DealsPage() {
 
     let ws: WebSocket | null = null;
     let reconnectTimer: any = null;
+    let cancelled = false;
 
-    function connectWs() {
+    async function connectWs() {
+      if (cancelled) return;
       try {
-        const apiBase = API_BASE;
-        const wsProto = apiBase.startsWith("https") ? "wss" : "ws";
-        const wsHost = apiBase.replace(/^https?:\/\//, "");
-        const authToken = getAuthToken();
-        const qs = authToken ? `?token=${encodeURIComponent(authToken)}` : "";
-        const wsUrl = `${wsProto}://${wsHost}/notifications/ws${qs}`;
+        const wsUrl = await getWebSocketUrl("/notifications/ws");
+        if (cancelled) return;
 
         ws = new WebSocket(wsUrl);
 
@@ -139,6 +137,7 @@ export default function DealsPage() {
     connectWs();
 
     return () => {
+      cancelled = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) {
         ws.onclose = null;

@@ -1,29 +1,24 @@
-import io
-import pickle
 import pytest
 from unittest.mock import Mock, MagicMock
 from fastapi import Request
 
-from app.ai.recommendation import SafeModelUnpickler
+from app.ai import recommendation
 from app.schemas.transaction import MessageCreate, TransactionCreate, TransactionAction, BriefUser
 from app.routers.products import _escape_like_pattern
 from app.core.rate_limit import get_client_ip
 from app.routers.admin import resolve_report
 from app.core.security import create_access_token
-from jose import jwt
+import jwt
 from app.core.config import settings
 
 
-def test_pickle_rce_exploit_blocked():
-    """Verify SafeModelUnpickler refuses to deserialize dangerous system commands."""
-    class Exploit:
-        def __reduce__(self):
-            import os
-            return (os.system, ("echo hacked",))
-
-    payload = pickle.dumps(Exploit())
-    with pytest.raises(pickle.UnpicklingError):
-        SafeModelUnpickler(io.BytesIO(payload)).load()
+def test_recommendation_rejects_binary_pickle_model(tmp_path, monkeypatch):
+    """Verify recommendation loader rejects non-JSON/pickle payloads without deserializing."""
+    model_file = tmp_path / "bad_model.pkl"
+    model_file.write_bytes(b"\x80\x04\x95\x10\x00\x00\x00\x00\x00\x00\x00cos\nsystem\n.")
+    monkeypatch.setattr(recommendation, "MODEL_PATH", str(model_file))
+    monkeypatch.setattr(recommendation, "_model", None)
+    assert recommendation.get_recommendations(user_id=1) == []
 
 
 def test_chat_image_url_validation():

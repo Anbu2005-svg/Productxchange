@@ -36,7 +36,7 @@ async def lifespan(app):
         manager.loop = None
 
 
-_is_dev_env = settings.ENV.strip().lower() in ("development", "dev", "test", "testing")
+_is_dev_env = settings.is_dev_env
 app = FastAPI(
     title=settings.PROJECT_NAME,
     lifespan=lifespan,
@@ -51,7 +51,7 @@ async def check_request_origin(request: Request, call_next):
     origin = request.headers.get("origin")
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         allowed_origins = {o.rstrip("/") for o in settings.CORS_ORIGINS}
-        if settings.ENV.strip().lower() in ("development", "dev", "test", "testing") or os.getenv("PYTEST_CURRENT_TEST"):
+        if settings.is_dev_env or os.getenv("PYTEST_CURRENT_TEST"):
             allowed_origins.add(str(request.base_url).rstrip("/"))
         normalized_origin = origin.rstrip("/") if origin else None
         if normalized_origin and normalized_origin not in allowed_origins:
@@ -109,8 +109,10 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-XSS-Protection"] = "1; mode=block"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+    response.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
     # Dynamic connect-src including configured CORS origins and their WebSocket equivalents
-    is_dev = settings.ENV.strip().lower() in ("development", "dev", "test", "testing")
+    is_dev = settings.is_dev_env
     allowed_connect = ["'self'"]
     if is_dev:
         allowed_connect.extend(["http://localhost:8000", "http://127.0.0.1:8000", "ws://localhost:8000", "ws://127.0.0.1:8000"])
@@ -135,7 +137,7 @@ async def add_security_headers(request: Request, call_next):
         f"connect-src {' '.join(allowed_connect)}; "
         "frame-ancestors 'none';"
     )
-    if settings.ENV == "production":
+    if settings.is_prod_env:
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
     return response
 
@@ -146,7 +148,7 @@ app.add_middleware(StructuredLoggingMiddleware)
 # 4. Secure CORS Middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS if settings.ENV.strip().lower() in ("development", "dev", "test", "testing") else [o for o in settings.CORS_ORIGINS if "localhost" not in o and "127.0.0.1" not in o],
+    allow_origins=settings.CORS_ORIGINS if settings.is_dev_env else [o for o in settings.CORS_ORIGINS if "localhost" not in o and "127.0.0.1" not in o],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "Accept", "Origin", "X-Requested-With", "X-Request-ID"],
