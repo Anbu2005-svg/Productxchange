@@ -6,7 +6,7 @@ resource "aws_ecs_cluster" "this" {
 
 resource "aws_security_group" "alb" {
   name_prefix = "${var.project_name}-alb-"
-  vpc_id      = data.aws_vpc.default.id
+  vpc_id      = module.vpc.vpc_id
 
   ingress {
     from_port   = 443
@@ -30,7 +30,7 @@ resource "aws_security_group" "alb" {
 
 resource "aws_security_group" "backend" {
   name_prefix = "${var.project_name}-backend-"
-  vpc_id      = data.aws_vpc.default.id
+  vpc_id      = module.vpc.vpc_id
 
   ingress {
     from_port       = 8000
@@ -48,7 +48,7 @@ resource "aws_security_group" "backend" {
 
 resource "aws_security_group" "frontend" {
   name_prefix = "${var.project_name}-frontend-"
-  vpc_id      = data.aws_vpc.default.id
+  vpc_id      = module.vpc.vpc_id
 
   ingress {
     from_port       = 3000
@@ -72,14 +72,14 @@ resource "aws_lb" "this" {
   load_balancer_type         = "application"
   drop_invalid_header_fields = true
   security_groups            = [aws_security_group.alb.id]
-  subnets                    = data.aws_subnets.default.ids
+  subnets                    = module.vpc.public_subnets
 }
 
 resource "aws_lb_target_group" "backend" {
   name        = "${var.project_name}-backend-tg"
   port        = 8000
   protocol    = "HTTP"
-  vpc_id      = data.aws_vpc.default.id
+  vpc_id      = module.vpc.vpc_id
   target_type = "ip"
   health_check {
     path = "/health"
@@ -90,7 +90,7 @@ resource "aws_lb_target_group" "frontend" {
   name        = "${var.project_name}-frontend-tg"
   port        = 3000
   protocol    = "HTTP"
-  vpc_id      = data.aws_vpc.default.id
+  vpc_id      = module.vpc.vpc_id
   target_type = "ip"
   health_check {
     path = "/login"
@@ -160,6 +160,34 @@ resource "aws_iam_role_policy_attachment" "ecs_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
+resource "aws_iam_role_policy" "ecs_execution_secrets" {
+  name = "${var.project_name}-ecs-secrets"
+  role = aws_iam_role.ecs_execution.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = compact([
+        var.db_url_secret_arn,
+        var.jwt_secret_arn,
+        var.supabase_key_secret_arn,
+        var.redis_url_secret_arn,
+      ])
+    }]
+  })
+}
+
+resource "aws_cloudwatch_log_group" "backend" {
+  name              = "/ecs/${var.project_name}-backend"
+  retention_in_days = 30
+}
+
+resource "aws_cloudwatch_log_group" "frontend" {
+  name              = "/ecs/${var.project_name}-frontend"
+  retention_in_days = 30
+}
+
 # --- Task definitions & services ---
 
 resource "aws_ecs_task_definition" "backend" {
@@ -180,12 +208,16 @@ resource "aws_ecs_task_definition" "backend" {
       { name = "SUPABASE_URL", value = var.supabase_url },
       { name = "SUPABASE_BUCKET", value = var.supabase_bucket },
       { name = "CORS_ORIGINS", value = jsonencode(var.frontend_origins) },
+      { name = "TRUSTED_PROXIES", value = jsonencode(var.trusted_proxies) },
     ]
-    secrets = [
-      { name = "DATABASE_URL", valueFrom = var.db_url_secret_arn },
-      { name = "JWT_SECRET", valueFrom = var.jwt_secret_arn },
-      { name = "SUPABASE_KEY", valueFrom = var.supabase_key_secret_arn },
-    ]
+    secrets = concat(
+      [
+        { name = "DATABASE_URL", valueFrom = var.db_url_secret_arn },
+        { name = "JWT_SECRET", valueFrom = var.jwt_secret_arn },
+        { name = "SUPABASE_KEY", valueFrom = var.supabase_key_secret_arn },
+      ],
+      var.redis_url_secret_arn != "" ? [{ name = "REDIS_URL", valueFrom = var.redis_url_secret_arn }] : []
+    )
     logConfiguration = {
       logDriver = "awslogs"
       options = {
@@ -205,7 +237,7 @@ resource "aws_ecs_service" "backend" {
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets          = data.aws_subnets.default.ids
+    subnets          = module.vpc.private_subnets
     security_groups  = [aws_security_group.backend.id]
     assign_public_ip = false
   }
@@ -253,7 +285,7 @@ resource "aws_ecs_service" "frontend" {
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets          = data.aws_subnets.default.ids
+    subnets          = module.vpc.private_subnets
     security_groups  = [aws_security_group.frontend.id]
     assign_public_ip = false
   }

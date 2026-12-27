@@ -452,11 +452,11 @@ def _verify_supabase_user_token(access_token: str) -> dict:
             },
             timeout=10,
         )
-    except Exception:
+    except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Could not reach Supabase Auth service.",
-        )
+        ) from exc
     if resp.status_code != 200:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -504,11 +504,11 @@ def send_register_verification_link(payload: EmailLinkRequest, db: Session = Dep
             },
             timeout=10,
         )
-    except Exception:
+    except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Could not reach Supabase email service.",
-        )
+        ) from exc
 
     if resp.status_code == 429:
         raise HTTPException(
@@ -1086,16 +1086,16 @@ def forgot_password(request: Request, payload: ForgotPasswordRequest, db: Sessio
 def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db)):
     try:
         decoded = jwt.decode(payload.token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-    except JWTError:
-        raise HTTPException(status_code=400, detail="Invalid or expired password reset link.")
+    except JWTError as exc:
+        raise HTTPException(status_code=400, detail="Invalid or expired password reset link.") from exc
 
     if decoded.get("purpose") != "password_reset":
         raise HTTPException(status_code=400, detail="Invalid reset token.")
 
     try:
         user_id = int(decoded.get("sub"))
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid reset token.")
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid reset token.") from exc
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User account not found.")

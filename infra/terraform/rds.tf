@@ -2,7 +2,7 @@
 
 resource "aws_security_group" "db" {
   name_prefix = "${var.project_name}-db-"
-  vpc_id      = data.aws_vpc.default.id
+  vpc_id      = module.vpc.vpc_id
 
   ingress {
     from_port       = 5432
@@ -15,13 +15,13 @@ resource "aws_security_group" "db" {
     from_port   = 5432
     to_port     = 5432
     protocol    = "tcp"
-    cidr_blocks = [data.aws_vpc.default.cidr_block]
+    cidr_blocks = [module.vpc.vpc_cidr_block]
   }
 }
 
 resource "aws_db_subnet_group" "this" {
   name       = "${var.project_name}-db-subnets"
-  subnet_ids = data.aws_subnets.default.ids
+  subnet_ids = module.vpc.private_subnets
 }
 
 resource "aws_db_instance" "postgres" {

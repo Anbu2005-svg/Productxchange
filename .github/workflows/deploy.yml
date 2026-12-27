@@ -24,5 +24,19 @@ jobs:
           docker push ${{ steps.ecr.outputs.registry }}/productxchange-frontend:${{ github.sha }}
       - name: Roll out ECS services
         run: |
-          aws ecs update-service --cluster productxchange --service backend --force-new-deployment
-          aws ecs update-service --cluster productxchange --service frontend --force-new-deployment
+          set -euo pipefail
+          CLUSTER="productxchange-cluster"
+          BACKEND_IMG="${{ steps.ecr.outputs.registry }}/productxchange-backend:${{ github.sha }}"
+          FRONTEND_IMG="${{ steps.ecr.outputs.registry }}/productxchange-frontend:${{ github.sha }}"
+
+          for svc in backend frontend; do
+            FAMILY="productxchange-${svc}"
+            NEW_IMG=$([ "$svc" = "backend" ] && echo "$BACKEND_IMG" || echo "$FRONTEND_IMG")
+            TASK_DEF=$(aws ecs describe-task-definition --task-definition "$FAMILY" --query 'taskDefinition' --output json)
+            NEW_TASK_DEF=$(echo "$TASK_DEF" | jq --arg img "$NEW_IMG" --arg name "$svc" '
+              del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)
+              | .containerDefinitions |= map(if .name == $name then .image = $img else . end)
+            ')
+            NEW_ARN=$(aws ecs register-task-definition --cli-input-json "$NEW_TASK_DEF" --query 'taskDefinition.taskDefinitionArn' --output text)
+            aws ecs update-service --cluster "$CLUSTER" --service "$FAMILY" --task-definition "$NEW_ARN" --force-new-deployment
+          done

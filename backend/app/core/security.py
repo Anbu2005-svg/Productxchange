@@ -20,15 +20,34 @@ from app.models.user import User
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
-# Token blacklist store (Redis with in-memory fallback)
+# Token blacklist store (Redis with in-memory fallback and lazy reconnect)
 _redis_client = None
-try:
-    import redis
-    _r = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True, socket_connect_timeout=1)
-    _r.ping()
-    _redis_client = _r
-except Exception:
-    _redis_client = None
+_redis_next_retry: float = 0.0
+_REDIS_RETRY_BACKOFF_SECONDS = 30.0
+
+
+def _connect_redis():
+    global _redis_client, _redis_next_retry
+    try:
+        import redis
+        _r = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True, socket_connect_timeout=1)
+        _r.ping()
+        _redis_client = _r
+    except Exception:
+        _redis_client = None
+        _redis_next_retry = time.monotonic() + _REDIS_RETRY_BACKOFF_SECONDS
+    return _redis_client
+
+
+def _get_redis_client():
+    if _redis_client is not None:
+        return _redis_client
+    if time.monotonic() >= _redis_next_retry:
+        return _connect_redis()
+    return None
+
+
+_connect_redis()
 
 _local_revoked_tokens: dict[str, float] = {}
 _last_token_prune: float = 0.0
@@ -91,9 +110,10 @@ def revoke_token(token: str):
     now = time.time()
     ttl = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
     token_id = _token_blacklist_id(token)
-    if _redis_client:
+    redis_client = _get_redis_client()
+    if redis_client:
         try:
-            _redis_client.setex(f"blacklist:{token_id}", ttl, "1")
+            redis_client.setex(f"blacklist:{token_id}", ttl, "1")
             return
         except Exception as exc:
             _security_logger.warning("Redis token revocation failed, storing locally: %s", type(exc).__name__)
@@ -106,9 +126,10 @@ def is_token_revoked(token: str) -> bool:
     if not token:
         return False
     token_id = _token_blacklist_id(token)
-    if _redis_client:
+    redis_client = _get_redis_client()
+    if redis_client:
         try:
-            if _redis_client.get(f"blacklist:{token_id}"):
+            if redis_client.get(f"blacklist:{token_id}"):
                 return True
         except Exception as exc:
             _security_logger.error("Redis token blacklist check failed: %s", type(exc).__name__)
@@ -180,12 +201,12 @@ def decode_session(token: str) -> tuple[str, int]:
         if user_id is None or payload.get("purpose") or not payload.get("jti") or type(payload.get("sv", 0)) is not int:
             raise JWTError("Invalid token payload")
         return str(user_id), payload.get("sv", 0)
-    except JWTError:
+    except JWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
-        )
+        ) from exc
 
 
 def decode_access_token(token: str) -> str:
@@ -220,12 +241,12 @@ def get_current_user(
     user_id, version = decode_session(raw_token)
     try:
         uid = int(user_id)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token credentials",
             headers={"WWW-Authenticate": "Bearer"},
-        )
+        ) from exc
     user = db.query(User).filter(User.id == uid).first()
     if user is None or user.session_version != version:
         raise HTTPException(status_code=401, detail="User not found")

@@ -71,8 +71,8 @@ def _validate_push_endpoint(endpoint: str):
             raise HTTPException(status_code=400, detail="Push service gateway not recognized or untrusted")
     except HTTPException:
         raise
-    except Exception:
-        raise HTTPException(status_code=400, detail="Malformed push endpoint URL")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Malformed push endpoint URL") from exc
 
 
 
@@ -247,6 +247,13 @@ async def websocket_notifications(
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
+    def _check_session_active(expected_version: int) -> bool:
+        try:
+            current = db.query(User.session_version, User.is_blocked_flag).filter(User.id == user_id).first()
+            return bool(current and current[0] == expected_version and not current[1])
+        finally:
+            db.rollback()
+
     await manager.connect_user(user.id, websocket)
     db.rollback()
     try:
@@ -260,15 +267,12 @@ async def websocket_notifications(
                     current_version = version
                 else:
                     _, current_version = decode_session(auth_token)
-                current = db.query(User.session_version, User.is_blocked_flag).filter(User.id == user_id).first()
-                if not current or current[0] != current_version or current[1]:
+                if not await asyncio.to_thread(_check_session_active, current_version):
                     await websocket.close(code=1008)
                     break
             except HTTPException:
                 await websocket.close(code=1008)
                 break
-            finally:
-                db.rollback()
             if packet is None:
                 continue
             data = packet

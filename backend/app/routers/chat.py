@@ -376,12 +376,72 @@ async def websocket_chat(
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
+    caller_name = user.full_name or f"Student #{user.id}"
     await manager.connect_chat(conversation_id, websocket)
     last_msg_time = 0.0
     recent_msg_count = 0
     last_typing_time = 0.0
     last_signal_window = 0.0
     recent_signal_count = 0
+
+    def _check_session_active(expected_version: int) -> bool:
+        try:
+            current = db.query(User.session_version, User.is_blocked_flag).filter(User.id == user_id).first()
+            return bool(current and current[0] == expected_version and not current[1])
+        finally:
+            db.rollback()
+
+    def _is_blocked() -> bool:
+        try:
+            return _blocked_between(db, user_id, other_id)
+        finally:
+            db.rollback()
+
+    def _notify_call_offer() -> None:
+        try:
+            from app.routers.notifications import create_notification
+            create_notification(
+                db,
+                other_id,
+                "NEW_MESSAGE",
+                f"Incoming voice call from {caller_name}",
+                "Tap to open chat and answer the call.",
+                f"/chat/{conversation_id}",
+            )
+            db.commit()
+        finally:
+            db.rollback()
+
+    def _persist_chat_message(msg_content: str, msg_image_url: Optional[str]) -> Optional[dict]:
+        try:
+            if _blocked_between(db, user_id, other_id):
+                return None
+            msg = Message(
+                conversation_id=conversation_id,
+                sender_id=user_id,
+                content=msg_content,
+                image_url=msg_image_url,
+            )
+            db.add(msg)
+            from app.routers.notifications import create_notification
+            create_notification(
+                db, other_id, "NEW_MESSAGE",
+                "New message received 💬",
+                f"{msg_content[:80]}{'...' if len(msg_content) > 80 else ''}",
+                f"/chat/{conversation_id}"
+            )
+            db.commit()
+            db.refresh(msg)
+            return {
+                "id": msg.id,
+                "conversation_id": msg.conversation_id,
+                "sender_id": msg.sender_id,
+                "content": msg.content,
+                "image_url": msg.image_url,
+                "created_at": msg.created_at.isoformat() if msg.created_at else None,
+            }
+        finally:
+            db.rollback()
 
     db.rollback()
     try:
@@ -395,15 +455,12 @@ async def websocket_chat(
                     current_version = version
                 else:
                     _, current_version = decode_session(auth_token)
-                current = db.query(User.session_version, User.is_blocked_flag).filter(User.id == user_id).first()
-                if not current or current[0] != current_version or current[1]:
+                if not await asyncio.to_thread(_check_session_active, current_version):
                     await websocket.close(code=1008)
                     break
             except HTTPException:
                 await websocket.close(code=1008)
                 break
-            finally:
-                db.rollback()
             if packet is None:
                 continue
             raw = packet
@@ -443,7 +500,7 @@ async def websocket_chat(
                 signal = data.get("signal")
                 if signal not in ("offer", "ringing", "check-ringing", "answer", "ice-candidate", "hangup", "decline"):
                     continue
-                if _blocked_between(db, user_id, other_id):
+                if await asyncio.to_thread(_is_blocked):
                     await websocket.close(code=1008)
                     break
                 if len(raw) > 16384:
@@ -465,18 +522,7 @@ async def websocket_chat(
                 if signal == "offer":
                     call_allowed, _ = check_rate_limit(f"ws_call_offer:{conversation_id}:{user_id}", 1, 10)
                     if call_allowed:
-                        from app.routers.notifications import create_notification
-                        caller_name = user.full_name or f"Student #{user.id}"
-                        create_notification(
-                            db,
-                            other_id,
-                            "NEW_MESSAGE",
-                            f"Incoming voice call from {caller_name}",
-                            "Tap to open chat and answer the call.",
-                            f"/chat/{conversation_id}",
-                        )
-                        db.commit()
-                        db.rollback()
+                        await asyncio.to_thread(_notify_call_offer)
 
                 await manager.broadcast_chat(conversation_id, forward_payload)
                 continue
@@ -504,32 +550,10 @@ async def websocket_chat(
                 if not _is_safe_image_url(str(image_url)):
                     image_url = None
 
-            msg = Message(
-                conversation_id=conversation_id,
-                sender_id=user_id,
-                content=content,
-                image_url=image_url,
-            )
-            db.add(msg)
-            from app.routers.notifications import create_notification
-            create_notification(
-                db, other_id, "NEW_MESSAGE",
-                "New message received 💬",
-                f"{content[:80]}{'...' if len(content) > 80 else ''}",
-                f"/chat/{conversation_id}"
-            )
-            db.commit()
-            db.refresh(msg)
-
-            msg_dict = {
-                "id": msg.id,
-                "conversation_id": msg.conversation_id,
-                "sender_id": msg.sender_id,
-                "content": msg.content,
-                "image_url": msg.image_url,
-                "created_at": msg.created_at.isoformat() if msg.created_at else None,
-            }
-            db.rollback()
+            msg_dict = await asyncio.to_thread(_persist_chat_message, content, image_url)
+            if msg_dict is None:
+                await websocket.close(code=1008)
+                break
             await manager.broadcast_chat(conversation_id, msg_dict)
     except WebSocketDisconnect:
         pass

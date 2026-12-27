@@ -27,6 +27,16 @@ export function getToken(): string | null {
   return getCookie(TOKEN_KEY);
 }
 
+function isCrossOriginApi(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const apiOrigin = new URL(API_BASE, window.location.origin).origin;
+    return apiOrigin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 export function setToken(accessToken?: string) {
   if (typeof window === "undefined") return;
   invalidateClientCaches();
@@ -34,14 +44,16 @@ export function setToken(accessToken?: string) {
   deleteCookie("px_token");
   try {
     localStorage.removeItem(TOKEN_KEY);
-    if (accessToken) {
+    if (accessToken && isCrossOriginApi()) {
       localStorage.setItem(AUTH_TOKEN_KEY, accessToken);
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
     }
   } catch {}
 }
 
 export function getAuthToken(): string | null {
-  if (typeof window === "undefined") return null;
+  if (typeof window === "undefined" || !isCrossOriginApi()) return null;
   try {
     return localStorage.getItem(AUTH_TOKEN_KEY);
   } catch {

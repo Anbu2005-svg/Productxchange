@@ -3,26 +3,27 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 
 from app.core.websocket import manager
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import PlainTextResponse
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.database import Base, engine, is_sqlite, init_db
+from app.core.database import Base, engine, get_db, is_sqlite, init_db
 from app.core.rate_limit import get_client_ip, check_rate_limit
 from app.core.logging_config import StructuredLoggingMiddleware
 from app.routers import auth, products, transactions, chat, trust, admin, ai, notifications
 from app.routers import saved_searches
 import app.models  # noqa: F401 - ensure all models are registered
 
-# Auto-initialize database tables and extensions (works on SQLite & Supabase PostgreSQL)
-init_db()
-
 @asynccontextmanager
 async def lifespan(app):
     from app.services.reminders import run_reminders
 
+    # Auto-initialize database tables and extensions on app startup (not at import time)
+    init_db()
     manager.loop = asyncio.get_running_loop()
     tasks = [asyncio.create_task(manager.listen()), asyncio.create_task(run_reminders())]
     try:
@@ -97,6 +98,7 @@ async def rate_limiting_middleware(request: Request, call_next):
                     status_code=429,
                     headers={"Retry-After": str(retry_after)},
                 )
+            break
     return await call_next(request)
 
 
@@ -183,6 +185,10 @@ app.include_router(saved_searches.router)
 
 
 @app.get("/health")
-def health():
-    return {"status": "ok", "service": settings.PROJECT_NAME}
+def health(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Database unavailable") from exc
+    return {"status": "ok", "service": settings.PROJECT_NAME, "database": "ok"}
 

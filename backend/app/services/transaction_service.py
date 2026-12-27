@@ -1,3 +1,6 @@
+import logging
+import os
+import threading
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
@@ -74,25 +77,34 @@ class TransactionService:
             f"You received an offer of ₹{offer_amount or 0} on your listing.",
             "/deals"
         )
+        self.db.commit()
         self._send_notification_email(
             seller_id,
             "New Offer Received",
             f"You received an offer of ₹{offer_amount or 0} on your campus listing."
         )
-        self.db.commit()
         return tx
 
     def _send_notification_email(self, user_id: int, subject: str, message: str):
         try:
             target_user = self.db.query(User).filter(User.id == user_id).first()
             if target_user and target_user.email:
-                send_transactional_email(
-                    to_email=target_user.email,
-                    subject=f"[ProductXchange] {subject}",
-                    text_content=f"Hello,\n\n{message}\n\nView deal details at {settings.frontend_link('/deals')}\n\n— ProductXchange Campus Platform"
+                to_email = target_user.email
+                full_subject = f"[ProductXchange] {subject}"
+                text_content = (
+                    f"Hello,\n\n{message}\n\nView deal details at {settings.frontend_link('/deals')}"
+                    "\n\n— ProductXchange Campus Platform"
                 )
+                if os.getenv("PYTEST_CURRENT_TEST"):
+                    send_transactional_email(to_email=to_email, subject=full_subject, text_content=text_content)
+                else:
+                    threading.Thread(
+                        target=_deliver_email_batch,
+                        args=([(to_email, full_subject, text_content)],),
+                        daemon=True,
+                    ).start()
         except Exception as exc:
-            __import__("logging").getLogger("productxchange.transactions").debug(
+            logging.getLogger("productxchange.transactions").debug(
                 "Skipped transaction email notification: %s", type(exc).__name__
             )
 
@@ -107,13 +119,13 @@ class TransactionService:
             "The other party accepted your deal. Confirm to unlock the pickup location.",
             "/deals"
         )
+        self.db.commit()
+        self.db.refresh(tx)
         self._send_notification_email(
             notify_id,
             "Offer Accepted! 🎉",
             "Your offer has been accepted! Please confirm the deal to unlock the campus meetup point."
         )
-        self.db.commit()
-        self.db.refresh(tx)
         return tx
 
     def reject(self, tx: Transaction, actor_id: int) -> Transaction:
@@ -175,13 +187,13 @@ class TransactionService:
             "Pickup location has been unlocked. Meet up and complete the handover.",
             "/deals"
         )
+        self.db.commit()
+        self.db.refresh(tx)
         self._send_notification_email(
             notify_id,
             "Meetup Location Unlocked! 🔓",
             "The deal has been confirmed and pickup location is unlocked. Meet up safely and verify your handshake PIN to complete the handover."
         )
-        self.db.commit()
-        self.db.refresh(tx)
         return tx
 
     def complete(self, tx: Transaction, actor_id: int) -> Transaction:
@@ -272,13 +284,13 @@ class TransactionService:
             f"Your item '{tx.product.title}' has been safely returned and is active for other students.",
             "/deals"
         )
+        self.db.commit()
+        self.db.refresh(tx)
         self._send_notification_email(
             tx.seller_id,
             "Rental Item Returned 🔄",
             f"Your rental item '{tx.product.title}' has been safely returned and restored to active campus discovery."
         )
-        self.db.commit()
-        self.db.refresh(tx)
         return tx
 
     def cancel(self, tx: Transaction, actor_id: int) -> Transaction:
@@ -305,3 +317,14 @@ class TransactionService:
         self.db.commit()
         self.db.refresh(tx)
         return tx
+
+
+def _deliver_email_batch(emails: list[tuple[str, str, str]]) -> None:
+    for to_email, subject, text_content in emails:
+        try:
+            send_transactional_email(to_email=to_email, subject=subject, text_content=text_content)
+        except Exception as exc:
+            logging.getLogger("productxchange.transactions").debug(
+                "Deferred transaction email failed: %s", type(exc).__name__
+            )
+

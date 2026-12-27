@@ -7,15 +7,34 @@ from app.core.config import settings
 
 logger = logging.getLogger("productxchange.rate_limit")
 
-# Redis connection with fallback to in-memory store
+# Redis connection with fallback to in-memory store and lazy reconnect
 _redis = None
-try:
-    import redis
-    _r = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True, socket_connect_timeout=1)
-    _r.ping()
-    _redis = _r
-except Exception:
-    _redis = None
+_redis_next_retry: float = 0.0
+_REDIS_RETRY_BACKOFF_SECONDS = 30.0
+
+
+def _connect_redis():
+    global _redis, _redis_next_retry
+    try:
+        import redis
+        _r = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True, socket_connect_timeout=1)
+        _r.ping()
+        _redis = _r
+    except Exception:
+        _redis = None
+        _redis_next_retry = time.monotonic() + _REDIS_RETRY_BACKOFF_SECONDS
+    return _redis
+
+
+def _get_redis():
+    if _redis is not None:
+        return _redis
+    if time.monotonic() >= _redis_next_retry:
+        return _connect_redis()
+    return None
+
+
+_connect_redis()
 
 _local_rate_store: dict[str, list[float]] = {}
 _last_cleanup: float = 0.0
@@ -79,9 +98,10 @@ def check_rate_limit(
     now = time.time()
     cutoff = now - window_seconds
 
-    if _redis:
+    redis_client = _get_redis()
+    if redis_client:
         try:
-            pipe = _redis.pipeline()
+            pipe = redis_client.pipeline()
             pipe.zremrangebyscore(key, 0, cutoff)
             # Unique member per request prevents same-timestamp collisions from undercounting bursts
             pipe.zadd(key, {f"{now}:{uuid4().hex}": now})

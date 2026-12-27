@@ -71,3 +71,14 @@ variable "supabase_key_secret_arn" {
   description = "AWS Secrets Manager ARN containing SUPABASE_KEY."
   default     = ""
 }
+
+variable "redis_url_secret_arn" {
+  description = "AWS Secrets Manager ARN containing REDIS_URL for shared multi-task rate limits, WS pub/sub, and token blacklist."
+  default     = ""
+}
+
+variable "trusted_proxies" {
+  description = "Trusted reverse-proxy IPs/CIDRs (e.g. ALB subnet IPs) allowed to set X-Forwarded-For."
+  type        = list(string)
+  default     = ["10.0.1.0/24", "10.0.2.0/24"]
+}
