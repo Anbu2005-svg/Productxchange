@@ -99,8 +99,10 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
-# Seamless fallback to local storage if Supabase credentials are not configured in local development
+# Seamless fallback to local storage in dev/test; fail fast in production if Supabase credentials are missing
 if settings.STORAGE_BACKEND == "supabase" and not (settings.SUPABASE_URL and settings.SUPABASE_KEY):
+    if settings.is_prod_env:
+        raise ValueError("CRITICAL CONFIG ERROR: SUPABASE_URL and SUPABASE_KEY are required in production when STORAGE_BACKEND='supabase'.")
     settings.STORAGE_BACKEND = "local"
 
 # Security check: fail-fast if default/weak JWT secret is used outside local development/tests
