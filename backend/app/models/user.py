@@ -1,7 +1,15 @@
-from sqlalchemy import Column, Integer, String, Boolean, Float, DateTime, func
+from sqlalchemy import BigInteger, Column, Integer, String, Boolean, Float, DateTime, func
 from geoalchemy2 import Geography
 
 from app.core.database import Base
+
+
+class RevokedSession(Base):
+    """A signed session's random identifier, never its bearer credential."""
+    __tablename__ = "revoked_sessions"
+
+    jti = Column(String(64), primary_key=True)
+    expires_at = Column(BigInteger, nullable=False, index=True)
 
 
 class User(Base):

@@ -20,7 +20,7 @@ from app.core.database import get_db
 from app.core.config import settings
 from app.core.security import (
     hash_password, verify_password, create_access_token, get_current_user,
-    revoke_token, _extract_token, oauth2_scheme,
+    revoke_token, _extract_token, oauth2_scheme, SessionIdentity,
 )
 from app.core.rate_limit import rate_limit_dependency, check_rate_limit
 
@@ -353,10 +353,11 @@ def _clear_otp_failures(otp_key: str):
     _local_otp_failures.pop(otp_key, None)
 
 
-def consume_ws_ticket(ticket: str) -> Optional[tuple[int, int]]:
-    """Consume a single-use short-lived WebSocket ticket and return (user_id, session_version)."""
+def consume_ws_ticket(ticket: str) -> Optional[SessionIdentity]:
+    """Preserve the originating session and its expiry through the WS handshake."""
     if not ticket or len(ticket) > 128:
         return None
+    entry = None
     if _redis_client:
         try:
             key = f"ws_ticket:{ticket}"
@@ -365,14 +366,14 @@ def consume_ws_ticket(ticket: str) -> Optional[tuple[int, int]]:
             pipe.delete(key)
             raw, _ = pipe.execute()
             if raw:
-                data = json.loads(raw)
-                return int(data["user_id"]), int(data["sv"])
+                entry = json.loads(raw)
         except Exception as exc:
             logger.debug("Redis WS ticket consume fallback: %s", type(exc).__name__)
-    entry = _local_ws_tickets.pop(ticket, None)
-    if not entry or time.time() > entry.get("expires_at", 0):
+    if entry is None:
+        entry = _local_ws_tickets.pop(ticket, None)
+    if not entry or time.time() >= entry.get("expires_at", 0) or not entry.get("identity"):
         return None
-    return int(entry["user_id"]), int(entry["sv"])
+    return SessionIdentity(**entry["identity"])
 
 
 def _store_otp(phone: str, otp: str):
@@ -427,7 +428,7 @@ def _get_safe_redirect_url(redirect_to: Optional[str], fallback_path: str) -> st
         parsed = urlparse(redirect_to)
         candidate_origin = f"{parsed.scheme}://{parsed.netloc}"
         allowed_origins = {o.rstrip("/") for o in settings.CORS_ORIGINS}
-        if settings.ENV.strip().lower() in ("development", "dev", "test", "testing"):
+        if settings.is_dev_env:
             allowed_origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
         if candidate_origin.rstrip("/") in allowed_origins:
             return redirect_to
@@ -606,7 +607,7 @@ def send_register_email_otp(payload: EmailOTPRequest, db: Session = Depends(get_
     _check_otp_cooldown(otp_key)
     _check_rate_limit(otp_key)
 
-    if settings.ENV == "production" and not is_email_configured():
+    if settings.is_prod_env and not is_email_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Email verification service is not configured yet. Please contact administrator.",
@@ -615,7 +616,7 @@ def send_register_email_otp(payload: EmailOTPRequest, db: Session = Depends(get_
     otp = f"{secrets.randbelow(1000000):06d}"
     _store_otp(otp_key, otp)
     sent = send_email_verification_otp(clean_email, otp)
-    if settings.ENV == "production" and not sent:
+    if settings.is_prod_env and not sent:
         _delete_stored_otp(otp_key)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -623,7 +624,7 @@ def send_register_email_otp(payload: EmailOTPRequest, db: Session = Depends(get_
         )
 
     resp: dict[str, str] = {"message": generic_msg}
-    if settings.ENV != "production" and not is_email_configured():
+    if settings.is_dev_env and not is_email_configured():
         resp["dev_otp"] = otp
     return resp
 
@@ -645,7 +646,7 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
             raise HTTPException(status_code=400, detail="Verified email does not match registration email.")
         email_verified = True
         verification_method = "college_email" if clean_email.endswith((".edu", ".ac.in")) else "supabase_email"
-    elif settings.ENV == "production" or payload.email_otp is not None:
+    elif settings.is_prod_env or payload.email_otp is not None:
         if not payload.email_otp:
             raise HTTPException(status_code=400, detail="Please verify your email via verification link before creating an account.")
         otp_key = f"email:{clean_email}"
@@ -731,12 +732,12 @@ def login(request: Request, payload: LoginRequest, response: Response, db: Sessi
 
 
 @router.post("/ws-ticket")
-def issue_ws_ticket(user: User = Depends(get_current_user)):
+def issue_ws_ticket(request: Request, user: User = Depends(get_current_user)):
     """Issues a short-lived, single-use ticket for WebSocket auth so JWTs are not placed in URL query strings."""
     now = time.time()
     _prune_auth_in_memory_stores(now)
     ticket = secrets.token_urlsafe(24)
-    payload = {"user_id": user.id, "sv": user.session_version, "expires_at": now + WS_TICKET_TTL_SECONDS}
+    payload = {"identity": request.state.session_identity._asdict(), "expires_at": now + WS_TICKET_TTL_SECONDS}
     if _redis_client:
         try:
             _redis_client.setex(f"ws_ticket:{ticket}", WS_TICKET_TTL_SECONDS, json.dumps(payload))
@@ -748,10 +749,11 @@ def issue_ws_ticket(user: User = Depends(get_current_user)):
 
 
 @router.post("/logout")
-def logout(request: Request, response: Response, token: Optional[str] = Depends(oauth2_scheme)):
+def logout(request: Request, response: Response, token: Optional[str] = Depends(oauth2_scheme),
+           db: Session = Depends(get_db)):
     raw_token = _extract_token(request, token)
     if raw_token:
-        revoke_token(raw_token)
+        revoke_token(raw_token, db)
     _clear_auth_cookie(response)
     return {"message": "Logged out successfully"}
 
@@ -786,9 +788,9 @@ def request_otp(
     otp = f"{secrets.randbelow(1000000):06d}"
     _store_otp(clean_phone, otp)
     # Do NOT reset failure counter on re-request (prevents brute-force cycling)
-    # Output to logs in development only / hook SMS gateway in production
-    if settings.ENV != "production":
-        print(f"[OTP SERVICE] Verification code for {clean_phone}: {otp}")
+    # Keep local verification usable without writing phone numbers or OTPs to logs.
+    if settings.is_dev_env:
+        return {"message": "OTP sent", "dev_otp": otp}
     return {"message": "OTP sent"}
 
 
@@ -1077,7 +1079,7 @@ def forgot_password(request: Request, payload: ForgotPasswordRequest, db: Sessio
     # Security: Never return reset tokens in HTTP API responses in production environments.
     # Output to automated test runner in development/test only.
     response_data = {"message": "If this email is registered, a password reset link has been dispatched."}
-    if settings.ENV != "production" and os.getenv("PYTEST_CURRENT_TEST"):
+    if settings.is_dev_env and os.getenv("PYTEST_CURRENT_TEST"):
         response_data["dev_reset_token"] = reset_token
     return response_data
 

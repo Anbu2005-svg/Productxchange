@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import event, select, text
 
 from app.core.database import get_db, is_sqlite
-from app.core.security import get_current_user, decode_session
+from app.core.security import get_current_user, decode_session, session_user_query
 from app.core.rate_limit import check_rate_limit
 from app.core.websocket import manager
 from app.models.user import User
@@ -234,23 +234,20 @@ async def websocket_notifications(
         return
 
     try:
-        if ticket_identity:
-            user_id, version = ticket_identity
-        else:
-            subject, version = decode_session(auth_token)
-            user_id = int(subject)
-        user = db.query(User).filter(User.id == user_id).first()
-        if not user or user.is_blocked_flag or user.session_version != version:
+        identity = ticket_identity or decode_session(auth_token)
+        user_id = identity.user_id
+        user = session_user_query(db, identity).first()
+        if not user or user.is_blocked_flag:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
     except Exception:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
-    def _check_session_active(expected_version: int) -> bool:
+    def _check_session_active() -> bool:
         try:
-            current = db.query(User.session_version, User.is_blocked_flag).filter(User.id == user_id).first()
-            return bool(current and current[0] == expected_version and not current[1])
+            query = session_user_query(db, identity).filter(User.is_blocked_flag.is_(False))
+            return query.with_entities(User.id).first() is not None
         finally:
             db.rollback()
 
@@ -263,11 +260,7 @@ async def websocket_notifications(
             except asyncio.TimeoutError:
                 packet = None
             try:
-                if ticket_identity:
-                    current_version = version
-                else:
-                    _, current_version = decode_session(auth_token)
-                if not await asyncio.to_thread(_check_session_active, current_version):
+                if not await asyncio.to_thread(_check_session_active):
                     await websocket.close(code=1008)
                     break
             except HTTPException:

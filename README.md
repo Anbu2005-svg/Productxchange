@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **235 Automated Tests across 29 Modules (`234 passed, 1 skipped, 0 warnings` without PG)** • **13 App Routes & Proxy Middleware Compiled** • **0 Dependency CVEs & CI/CD Green**
+> **Status:** Production-Ready PWA & Enterprise API • **245 Backend Tests across 30 Modules (`243 passed, 2 skipped, 0 warnings` without PG)** + **2 Frontend Security Tests** • **13 App Routes & Proxy Middleware Compiled** • **0 Dependency CVEs & CI/CD Green**
 
 ---
 
@@ -28,7 +28,14 @@
 - **Email verification & links** use Supabase Auth verification links (`PUBLIC_FRONTEND_URL` / `CORS_ORIGINS` redirect targets); legacy SMTP code has been removed in favor of in-app notifications, Web Push, and Supabase Auth.
 - **Database** uses fixed-scale amounts on PostgreSQL and versioned revisions for its schema. Back up and restore to a disposable database before applying migrations to an existing environment. From backend, run python -m alembic upgrade head against a configured PostgreSQL/PostGIS database before starting FastAPI. Reconcile any duplicate confirmed deals before applying the unique index. For a database bootstrapped before Alembic, reconcile its schema and version history before running the migration. Local SQLite retains its development bootstrap.
 
-With Node.js 24, run npm ci and npm run build from frontend. Run python -m pytest -q from backend with a disposable local database. CI also exercises competing confirmations against PostgreSQL and restores a database dump into a separate database. Set PX_TEST_POSTGRES=1 and DATABASE_URL for the PostgreSQL concurrency test when a disposable PostgreSQL/PostGIS instance is available.
+### Deploying the session security update
+
+1. Back up PostgreSQL and run `python -m alembic upgrade head` from `backend` before starting the updated API. Revision `0005` creates `revoked_sessions`, enables RLS on application tables, and revokes direct client grants. As in revision `0004`, run FastAPI with the application table owner role or provision an appropriate policy for a dedicated backend role. Supabase Auth and Storage keep their own policies. A downgrade leaves the access restrictions in place. SQLite initializes its own tables.
+2. Build the frontend with `NEXT_PUBLIC_API_BASE` set to the browser-reachable backend URL. The optional build variable `API_INTERNAL_BASE` selects the HTTP destination for Next.js when it needs a different address. Compose sets it to `http://backend:8000`. Keep the frontend origin in `CORS_ORIGINS` and use HTTPS in production.
+3. Docker excludes local environment files, credentials, uploads and database files from the images. Compose reads `backend/.env` at runtime. Set `ENV=production` outside local development. Only `development`, `dev`, `test` and `testing` allow development verification shortcuts. If an earlier local image left your control, rotate the credentials it contained.
+4. Passwords must fit within bcrypt's 72 UTF-8 byte limit. Users whose older passwords exceeded that limit may need account recovery. Users moving from cross-site browser tokens may need to sign in again.
+
+With Node.js 24, run npm ci, npm test and npm run build from frontend. Run python -m pytest -q from backend with a disposable local database. CI also exercises competing confirmations against PostgreSQL and restores a database dump into a separate database. Set PX_TEST_POSTGRES=1 and DATABASE_URL for the PostgreSQL concurrency test when a disposable PostgreSQL/PostGIS instance is available.
 
 Local verification covered the production build, Chromium login and cookie-based WebSockets, and the backend flows for reservations, listing renewal, rentals, and sessions. Alembic SQL was executed in a local PGlite/PostGIS database, including a backup and restore rehearsal. Web Push encryption was checked without contacting a delivery provider, and cross-worker routing was checked with a test relay. Native PostgreSQL concurrency still requires a PostgreSQL service, and browser push delivery requires VAPID credentials and a live browser subscription.
 
@@ -124,6 +131,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **31** | *"ok do all mentioned tests ?"* & *"ok /goal finish all the issues mentioned above step by step"* | Completed full security hardening sweep (`pip-audit`, `npm audit`, `Semgrep`, `Bandit`, `Ruff`, manual review & isolated sandbox QA): migrated `python-jose` → **`PyJWT>=2.10.0`** and bumped `pytest>=9.0.3`, ran `npm audit fix`, removed `pickle` in `recommendation.py`, added single-use `/auth/ws-ticket` auth for browser WebSockets, capped WS chat messages at 5,000 chars, normalized WS `Origin` checks, validated 3D `angle` before upload, fixed malformed `reset-password` `sub` (`400`), bumped `session_version` on suspend/delete, added Redis-backed `(email, ip)` login lockout, unique Redis `zadd` rate-limit members, sanitized `X-Request-ID`, domain-separated handshake PIN HMAC key, extracted inline SW script, removed plaintext signup password from `sessionStorage`, fixed silent `except: pass` blocks, hardened Dockerfiles (`USER`, `HEALTHCHECK`, `NEXT_PUBLIC_API_BASE` build arg), `docker-compose.yml`, and Terraform (`ecs.tf`, `rds.tf`, `s3.tf`), and fixed 4 Ruff issues outside `app/`. | **225 Tests (`224 passed, 1 skipped`)** • **0 CVEs (`pip-audit` & `npm audit`)** • **0 Semgrep / 0 real Bandit findings** |
 | **32** | *"ok test all features and all test are passes and worked if you want create new test to test also ?"* | Added production fail-fast guard in `config.py` requiring Supabase credentials when `STORAGE_BACKEND="supabase"`, upgraded test `JWT_SECRET` to 42 bytes in `conftest.py` (clearing all 324 `InsecureKeyLengthWarning`s) and removed dead analytics cache hooks, added `test_security_hardening_coverage.py` (10 tests covering fail-fast config, env helpers, handshake subkey, account deletion cleanup, per-`(email, ip)` lockout, Redis failure tracking, WS call cooldown across reconnect, WS origin normalization, staging headers, and full WS-ticket E2E journey), and ran live full-stack sandbox E2E (`29/29 PASSED`). | **235 Tests across 29 Modules (`234 passed, 1 skipped, 0 warnings`)** • **29/29 Live Sandbox E2E** |
 | **33** | *"ok update the new changes in readme and push it to github with perfect commit name ?"* | Reliability & infra polish across 16 files: lazy Redis auto-reconnect with 30s backoff in `rate_limit.py` and `security.py`; moved `init_db()` into FastAPI `lifespan`, added `break` in rate-limit middleware, and upgraded `GET /health` to verify DB connectivity (`SELECT 1`, `503` on failure); offloaded blocking WebSocket DB calls to threads via `asyncio.to_thread(...)` in `chat.py` and `notifications.py`; deferred transaction notification emails after `db.commit()` in a daemon thread; bounded `/admin/users` `skip`/`limit` query params and added exception chaining (`raise ... from exc`); restricted `localStorage` `px_auth_token` fallback in `api.ts` to cross-origin APIs only (`isCrossOriginApi()`); added Redis healthcheck in `docker-compose.yml`; fixed ECS task-def rollout in `deploy.yml`, unified Terraform VPC/Secrets/IAM/CloudWatch logs (`ecs.tf`, `main.tf`, `rds.tf`, `variables.tf`); and re-enabled `E722` & `F821` in `ruff.toml`. | **234 passed, 1 skipped, 0 warnings** • **Strict Ruff Clean** • **Next.js 16 Build Clean** |
+| **34** | *"ok run and test these uncommited changes ?"* & *"ok what changes you will automatically do you can do rest tell me how to do ?"* | Session & deployment security hardening (Supabase migration `0005` applied & verified; Vercel `NEXT_PUBLIC_API_BASE` verified live): DB-backed `revoked_sessions` logout surviving worker restarts/Redis failures, PostgreSQL RLS & revoked `PUBLIC`/`anon`/`authenticated` grants across all 15 app tables (`0005`), explicit dev-mode allowlist, bcrypt 72 UTF-8 byte validation, `Cache-Control: no-store` on auth responses, session-bound WebSocket tickets (closing active WS with `1008` on logout), first-party `/api/*` Next.js proxy removing `localStorage` `px_auth_token`, Service Worker v5 (`px-pwa-v5`) caching public assets only, `.dockerignore` files, `ENV ENV=production` in `backend/Dockerfile`, read-only Compose mounts, and `npm test` wired into `ci.yml`. | **245 Tests across 30 Modules (`243 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 2/2** • **15/15 `/api/*` Proxy Sandbox** |
 
 ---
 
@@ -132,7 +140,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 ### 1. Authentication, Onboarding & Campus Trust Profile
 - **How It Works**:
   - **Login-first routing** uses the non-sensitive session marker in Next.js Proxy. FastAPI validates the session on protected requests.
-  - **Browser authentication** uses the FastAPI HttpOnly access cookie with cross-origin Bearer fallback, cold-start login retry, and immediate session/cache clearing on logout. Logout revokes SHA-256 token digests (`blacklist:<sha256>` in Redis or `<sha256>` in local fallback memory) without storing raw JWTs, and production blacklist checks fail closed if active Redis errors occur. Password reset revokes prior sessions, and browser mutations and WebSockets validate request `Origin`/`Referer`.
+  - **Browser authentication** uses a first-party HttpOnly cookie. Next.js forwards HTTP requests at `/api` to FastAPI. The browser connects to WebSockets at `NEXT_PUBLIC_API_BASE` with a short-lived, single-use ticket. The service worker caches public assets only. Logout stores the session ID until its expiry in the shared database and keeps other device sessions active. Redis and local memory cache revoked tokens by digest. Password reset invalidates all previous sessions.
   - **Supabase Email & Google OAuth Verification**: Student emails are case-normalized, verified via Supabase Auth verification links or Google OAuth (with confirmation checks enforced), and rate-limited against abuse; legacy SMTP delivery is disabled. Registration email link and OTP endpoints (`/auth/register/send-link`, `/auth/register/send-otp`) return generic anti-enumeration responses regardless of whether an account already exists.
   - **Trust Badge & Trust Score**: Each user profile calculates an algorithmic trust score ($0-100\%$) based on verified campus email status, completed transaction count, and average verified review ratings.
 
@@ -422,7 +430,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **235 automated tests across 29 test modules** (`234 passed, 1 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database):
+The project is backed by **245 backend tests across 30 test modules** (`243 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **2 frontend security tests** (`npm test`):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -455,7 +463,8 @@ The project is backed by **235 automated tests across 29 test modules** (`234 pa
 | 27 | `test_calls_and_email_links.py` | 3 | WebRTC late-join call ringing replay, call notifications, and `PUBLIC_FRONTEND_URL` destination links |
 | 28 | `test_performance_and_inbox.py` | 4 | Batched `/chat/inbox` unread preservation & metadata, product batch pickup/deal checks, WebSocket Redis backoff skipping, and managed pooler defaults (`8+4`, `:6543` detection) |
 | 29 | `test_security_hardening_coverage.py` | 10 | Production Supabase config fail-fast, env/proxy helpers, domain-separated handshake PIN subkey, account-deletion cleanup, per-`(email, ip)` login lockout, Redis failure tracking, WS call cooldown across reconnect, WS origin normalization, staging headers, and full WS-ticket E2E journey |
-| | **Total Tests** | **235** | **29 test modules (`234 passed, 1 PG-only skipped, 0 warnings` locally)** |
+| 30 | `test_session_and_deployment_security.py` | 10 | Explicit dev-mode allowlist, bcrypt 72 UTF-8 byte boundary, DB-backed logout across worker restarts/Redis failures, cookie logout closing active WS tickets (`1008`), `.dockerignore` hygiene, and PostgreSQL RLS/grant verification (`PX_TEST_POSTGRES=1`) |
+| | **Total Tests** | **245** | **30 backend modules (`243 passed, 2 PG-only skipped, 0 warnings` locally) + 2 frontend `npm test`** |
 
 ---
 
@@ -470,7 +479,7 @@ ProductXchange Architecture
 │   ├── Live WebRTC Barcode/ISBN Scanner + OpenLibrary API (isbn.ts)
 │   │   ├── Direct NPCI UPI Intent + Dynamic Vector QR Code (`qrcode`, `upi.ts`)
 │   │   ├── Strict Login-First Proxy Middleware (`proxy.ts`)
-│   │   ├── Service Worker v4 (`px-pwa-v4` Offline Caching & Push Notifications)
+│   │   ├── Service Worker v5 (`px-pwa-v5` Public Asset Caching & Push Notifications)
 │   └── Mobile Navigation & PWA Install Prompt (iOS & Android)
 │
 ├── API Tier (Backend Gateway)
@@ -488,7 +497,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 235 Automated Unit, Integration & Adversarial Pytest Tests (29 Modules; 234 pass + 1 PG-only skip, 0 warnings locally)
+    ├── 245 Backend Pytest Tests (30 Modules; 243 pass + 2 PG-only skip, 0 warnings locally) + 2 Frontend Security Tests
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -512,7 +521,7 @@ productxchange/
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 29 automated pytest modules (235 tests)
+│   ├── tests/                # 30 automated pytest modules (245 tests)
 │   ├── requirements.txt      # Python dependencies
 │   └── seed_demo.py          # Demo data generator for local testing
 ├── frontend/
@@ -520,7 +529,7 @@ productxchange/
 │   │   ├── icons/            # High-resolution PWA icons (192px, 512px, maskable, apple)
 │   │   ├── manifest.json     # W3C Progressive Web App manifest
 │   │   ├── robots.txt        # Crawler allow/disallow rules for public vs. auth routes
-│   │   ├── sw.js             # Service Worker v4 (px-pwa-v4 caching, offline fallback, push)
+│   │   ├── sw.js             # Service Worker v5 (px-pwa-v5 public asset caching, offline fallback, push)
 │   │   └── offline.html      # Standalone branded offline experience
 │   ├── src/
 │   │   ├── app/              # Next.js 16 App Router pages
@@ -528,6 +537,7 @@ productxchange/
 │   │   │   └── ui/           # 9 Shared UI Primitives (Button, Input, Select, Badge, Card, Modal...)
 │   │   ├── proxy.ts          # Login-first routing
 │   │   └── lib/              # Client API helper, ISBN lookup, UPI builder & QR matrix generator
+│   ├── tests/                # Frontend Node security tests (security.test.cjs)
 │   ├── package.json          # Node dependencies and scripts
 │   └── tailwind.config.js    # Design system configuration
 ├── ruff.toml                 # Ruff code formatting & linting configuration

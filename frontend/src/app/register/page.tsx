@@ -111,7 +111,7 @@ export default function RegisterPage() {
     payload: { email: string; password: string; full_name: string; college?: string | null },
     accessToken: string
   ) {
-    const res = await api("/auth/register", {
+    await api("/auth/register", {
       method: "POST",
       body: JSON.stringify({
         email: payload.email,
@@ -122,7 +122,7 @@ export default function RegisterPage() {
       }),
     });
     clearPendingSignup();
-    setToken(res?.access_token);
+    setToken();
     showToast("Account created successfully", "success");
 
     navigator.geolocation?.getCurrentPosition(
@@ -189,7 +189,8 @@ export default function RegisterPage() {
 
   const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email);
   const isNameValid = form.full_name.trim().length >= 2;
-  const isPasswordValid = form.password.length >= 8 && /[A-Za-z]/.test(form.password) && /[0-9]/.test(form.password);
+  const passwordTooLong = new TextEncoder().encode(form.password).length > 72;
+  const isPasswordValid = !passwordTooLong && form.password.length >= 8 && /[A-Za-z]/.test(form.password) && /[0-9]/.test(form.password);
   const doPasswordsMatch = form.password === form.confirmPassword;
   const strength = getPasswordStrength(form.password);
 
@@ -336,7 +337,10 @@ export default function RegisterPage() {
             </button>
           </div>
 
-          {form.password.length > 0 && (
+          {passwordTooLong && (
+            <p role="alert" className="mt-1 text-xs text-danger">Password must fit within 72 UTF-8 bytes.</p>
+          )}
+          {form.password.length > 0 && !passwordTooLong && (
             <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-border">
               <div
                 style={{ width: strength.width }}

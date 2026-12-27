@@ -65,7 +65,7 @@ def test_service_worker_structure():
     # Precache verification
     assert "/offline.html" in content
     assert "/manifest.json" in content
-    assert "px-pwa-v4" in content
+    assert "px-pwa-v5" in content
 
     # Lifecycle events
     assert "addEventListener(\"install\"" in content or "addEventListener('install'" in content

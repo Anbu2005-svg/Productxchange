@@ -5,9 +5,11 @@ import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { getCurrentUserCached, getUnreadChatCount, logout, getToken, User, getCampuses, resolveImageUrl } from "@/lib/api";
 import NotificationBell from "@/components/NotificationBell";
+import { useToast } from "@/components/Toast";
 import { Sun, Moon, Plus, ChevronDown, Shield, LogOut, Menu, X, MessageSquare, Search } from "lucide-react";
 
 export default function Navbar() {
+  const { showToast } = useToast();
   const router = useRouter();
   const pathname = usePathname();
   const [user, setUser] = useState<User | null>(null);
@@ -127,7 +129,12 @@ export default function Navbar() {
   }, [pathname]);
 
   async function handleLogout() {
-    await logout();
+    try {
+      await logout();
+    } catch {
+      showToast("Sign-out could not be confirmed. Check your connection and try again.", "error");
+      return;
+    }
     setUser(null);
     setMenuOpen(false);
     if (typeof window !== "undefined") {

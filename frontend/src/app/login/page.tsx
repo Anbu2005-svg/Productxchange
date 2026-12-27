@@ -58,8 +58,8 @@ function LoginForm() {
           method: "POST",
           body: JSON.stringify({ supabase_access_token: accessToken }),
         })
-          .then((res) => {
-            setToken(res?.access_token);
+          .then(() => {
+            setToken();
             showToast("Signed in with Google", "success");
             const redirect = getSafeRedirectUrl(searchParams.get("redirect"));
             window.location.replace(redirect);
@@ -127,7 +127,7 @@ function LoginForm() {
         throw new Error("Login succeeded without a session token. Please try again.");
       }
 
-      setToken(res.access_token);
+      setToken();
       showToast("Signed in successfully", "success");
       const redirect = getSafeRedirectUrl(searchParams.get("redirect"));
       window.location.replace(redirect);
@@ -161,6 +161,10 @@ function LoginForm() {
 
   async function handleResetPassword(e: React.FormEvent) {
     e.preventDefault();
+    if (new TextEncoder().encode(newPassword).length > 72) {
+      setError("Password must fit within 72 UTF-8 bytes.");
+      return;
+    }
     if (newPassword.length < 8) {
       setError("Password must be at least 8 characters");
       return;

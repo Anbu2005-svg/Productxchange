@@ -1,0 +1,8 @@
+# Only the database image builds from the repository root.
+**
+!infra/
+infra/*
+!infra/docker/
+infra/docker/*
+!infra/docker/Dockerfile.db
+!infra/docker/init-extensions.sql

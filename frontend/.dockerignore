@@ -1,0 +1,11 @@
+**/.env*
+**/*.env
+**/*.key
+**/*.pem
+**/.npmrc
+**/.git
+**/node_modules
+**/.next
+**/out
+**/*.tsbuildinfo
+**/*.log

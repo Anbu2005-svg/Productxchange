@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import NamedTuple, Optional
 import hashlib
 import html
 import logging
@@ -12,15 +12,16 @@ from fastapi import Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordBearer
 import jwt
 from jwt.exceptions import InvalidTokenError as JWTError
+from sqlalchemy import exists
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.models.user import User
+from app.models.user import RevokedSession, User
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
-# Token blacklist store (Redis with in-memory fallback and lazy reconnect)
+# Positive caches for revoked tokens. The database is authoritative across workers.
 _redis_client = None
 _redis_next_retry: float = 0.0
 _REDIS_RETRY_BACKOFF_SECONDS = 30.0
@@ -30,7 +31,7 @@ def _connect_redis():
     global _redis_client, _redis_next_retry
     try:
         import redis
-        _r = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True, socket_connect_timeout=1)
+        _r = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True, socket_connect_timeout=1, socket_timeout=1)
         _r.ping()
         _redis_client = _r
     except Exception:
@@ -103,47 +104,55 @@ def _prune_expired_revoked_tokens(now: float):
             _local_revoked_tokens.pop(t, None)
 
 
-def revoke_token(token: str):
-    """Blacklist an access token digest upon user logout."""
-    if not token:
+class SessionIdentity(NamedTuple):
+    user_id: int
+    version: int
+    jti: str
+    expires_at: int
+
+
+def revoke_token(token: str, db: Session):
+    """Persist logout before reporting success, even if Redis is unavailable."""
+    try:
+        identity = _signed_identity(token)
+    except HTTPException:
+        # Always allow clearing an invalid or expired cookie.
         return
-    now = time.time()
-    ttl = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+
+    now = int(time.time())
+    db.query(RevokedSession).filter(RevokedSession.expires_at <= now).delete(synchronize_session=False)
+    statement = insert(RevokedSession).values(jti=identity.jti, expires_at=identity.expires_at)
+    db.execute(statement.on_conflict_do_nothing(index_elements=["jti"]))
+    db.commit()
+
     token_id = _token_blacklist_id(token)
+    _prune_expired_revoked_tokens(now)
+    _local_revoked_tokens[token_id] = identity.expires_at
     redis_client = _get_redis_client()
     if redis_client:
         try:
-            redis_client.setex(f"blacklist:{token_id}", ttl, "1")
-            return
+            redis_client.setex(f"blacklist:{token_id}", max(1, identity.expires_at - now), "1")
         except Exception as exc:
-            _security_logger.warning("Redis token revocation failed, storing locally: %s", type(exc).__name__)
-    _prune_expired_revoked_tokens(now)
-    _local_revoked_tokens[token_id] = now + ttl
+            _security_logger.warning("Redis revocation cache write failed: %s", type(exc).__name__)
 
 
-def is_token_revoked(token: str) -> bool:
-    """Check if token digest is blacklisted; fail closed in production if active Redis fails."""
-    if not token:
-        return False
+def _cached_revocation(token: str) -> bool:
     token_id = _token_blacklist_id(token)
+    now = time.time()
+    _prune_expired_revoked_tokens(now)
+    if _local_revoked_tokens.get(token_id, 0) > now:
+        return True
     redis_client = _get_redis_client()
     if redis_client:
         try:
-            if redis_client.get(f"blacklist:{token_id}"):
-                return True
+            return bool(redis_client.get(f"blacklist:{token_id}"))
         except Exception as exc:
-            _security_logger.error("Redis token blacklist check failed: %s", type(exc).__name__)
-            if settings.ENV.strip().lower() not in ("development", "dev", "test", "testing"):
-                return True
-    now = time.time()
-    _prune_expired_revoked_tokens(now)
-    for key in (token_id, token):
-        expires_at = _local_revoked_tokens.get(key)
-        if expires_at is not None:
-            if now > expires_at:
-                _local_revoked_tokens.pop(key, None)
-                return False
-            return True
+            _security_logger.warning("Redis revocation cache read failed: %s", type(exc).__name__)
     return False
 
 
@@ -155,12 +164,18 @@ def sanitize_text(text: Optional[str]) -> Optional[str]:
     return html.escape(cleaned)
 
 
+def _password_bytes(password: str) -> bytes:
+    encoded = password.encode("utf-8")
+    if len(encoded) > 72:
+        raise ValueError("Password must not exceed 72 UTF-8 bytes")
+    return encoded
+
+
 def validate_password_strength(password: str) -> str:
     """Validate password length and basic character diversity."""
     if len(password) < 8:
         raise ValueError("Password must be at least 8 characters long")
-    if len(password) > 72:
-        raise ValueError("Password must not exceed 72 characters")
+    _password_bytes(password)
     if not any(c.isalpha() for c in password):
         raise ValueError("Password must contain at least one letter")
     if not any(c.isdigit() for c in password):
@@ -169,13 +184,13 @@ def validate_password_strength(password: str) -> str:
 
 
 def hash_password(password: str) -> str:
-    pwd_bytes = password.encode("utf-8")[:72]
+    pwd_bytes = _password_bytes(password)
     return bcrypt.hashpw(pwd_bytes, bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(plain: str, hashed: str) -> bool:
     try:
-        return bcrypt.checkpw(plain.encode("utf-8")[:72], hashed.encode("utf-8"))
+        return bcrypt.checkpw(_password_bytes(plain), hashed.encode("utf-8"))
     except Exception:
         return False
 
@@ -188,20 +203,14 @@ def create_access_token(subject: str, expires_delta: Optional[timedelta] = None,
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
-def decode_session(token: str) -> tuple[str, int]:
-    if is_token_revoked(token):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token has been revoked or logged out",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+def _signed_identity(token: str) -> SessionIdentity:
     try:
-        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-        user_id = payload.get("sub")
-        if user_id is None or payload.get("purpose") or not payload.get("jti") or type(payload.get("sv", 0)) is not int:
+        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM],
+                             options={"require": ["sub", "exp", "jti"]})
+        if payload.get("purpose") or not payload["jti"] or type(payload.get("sv", 0)) is not int:
             raise JWTError("Invalid token payload")
-        return str(user_id), payload.get("sv", 0)
-    except JWTError as exc:
+        return SessionIdentity(int(payload["sub"]), payload.get("sv", 0), payload["jti"], int(payload["exp"]))
+    except (JWTError, ValueError, TypeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
@@ -209,8 +218,22 @@ def decode_session(token: str) -> tuple[str, int]:
         ) from exc
 
 
-def decode_access_token(token: str) -> str:
-    return decode_session(token)[0]
+def decode_session(token: str) -> SessionIdentity:
+    identity = _signed_identity(token)
+    if _cached_revocation(token):
+        raise HTTPException(status_code=401, detail="Token has been revoked or logged out")
+    return identity
+
+
+def session_user_query(db: Session, identity: SessionIdentity):
+    """Check durable revocation and account state in the same user lookup."""
+    if identity.expires_at <= time.time():
+        raise HTTPException(status_code=401, detail="Session expired")
+    return db.query(User).filter(
+        User.id == identity.user_id,
+        User.session_version == identity.version,
+        ~exists().where(RevokedSession.jti == identity.jti),
+    )
 
 
 def _extract_token(request: Request, header_token: Optional[str]) -> Optional[str]:
@@ -238,18 +261,11 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user_id, version = decode_session(raw_token)
-    try:
-        uid = int(user_id)
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
-    user = db.query(User).filter(User.id == uid).first()
-    if user is None or user.session_version != version:
-        raise HTTPException(status_code=401, detail="User not found")
+    identity = decode_session(raw_token)
+    user = session_user_query(db, identity).first()
+    if user is None:
+        raise HTTPException(status_code=401, detail="Session revoked or user not found")
+    request.state.session_identity = identity
     if user.is_blocked_flag:
         raise HTTPException(status_code=403, detail="User account is suspended")
     return user
@@ -264,10 +280,8 @@ def get_optional_current_user(
     if not raw_token:
         return None
     try:
-        user_id, version = decode_session(raw_token)
-        uid = int(user_id)
-        user = db.query(User).filter(User.id == uid).first()
-        if user and user.session_version == version and not user.is_blocked_flag:
+        user = session_user_query(db, decode_session(raw_token)).first()
+        if user and not user.is_blocked_flag:
             return user
     except Exception:
         return None

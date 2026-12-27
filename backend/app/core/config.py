@@ -72,7 +72,8 @@ class Settings(BaseSettings):
 
     @property
     def is_prod_env(self) -> bool:
-        return self.ENV.strip().lower() in ("production", "prod", "staging")
+        # Only explicitly named development/test environments may relax security.
+        return not self.is_dev_env
 
     # Storage (Standardized exclusively on Supabase BaaS Cloud Storage with Local Fallback)
     STORAGE_BACKEND: str = "supabase"  # "supabase" or "local"
@@ -106,8 +107,7 @@ if settings.STORAGE_BACKEND == "supabase" and not (settings.SUPABASE_URL and set
     settings.STORAGE_BACKEND = "local"
 
 # Security check: fail-fast if default/weak JWT secret is used outside local development/tests
-_env_name = settings.ENV.strip().lower()
-if _env_name not in ("development", "dev", "test", "testing") and (
+if settings.is_prod_env and (
     settings.JWT_SECRET in ("CHANGE_ME_IN_PRODUCTION", "anbu-productxchange-secret-key-2026")
     or len(settings.JWT_SECRET) < 32
 ):

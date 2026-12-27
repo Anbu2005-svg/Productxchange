@@ -1,7 +1,7 @@
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
+export const API_BASE = "/api";
+const PUBLIC_API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
 
 const TOKEN_KEY = "px_session";
-const AUTH_TOKEN_KEY = "px_auth_token";
 const TOKEN_EXPIRY_DAYS = 7;
 
 function setCookie(name: string, value: string, days: number) {
@@ -27,43 +27,26 @@ export function getToken(): string | null {
   return getCookie(TOKEN_KEY);
 }
 
-function isCrossOriginApi(): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    const apiOrigin = new URL(API_BASE, window.location.origin).origin;
-    return apiOrigin !== window.location.origin;
-  } catch {
-    return false;
-  }
-}
-
-export function setToken(accessToken?: string) {
+export function clearLegacyTokens() {
   if (typeof window === "undefined") return;
-  invalidateClientCaches();
-  setCookie(TOKEN_KEY, "1", TOKEN_EXPIRY_DAYS);
   deleteCookie("px_token");
   try {
     localStorage.removeItem(TOKEN_KEY);
-    if (accessToken && isCrossOriginApi()) {
-      localStorage.setItem(AUTH_TOKEN_KEY, accessToken);
-    } else {
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-    }
+    localStorage.removeItem("px_auth_token");
   } catch {}
 }
 
-export function getAuthToken(): string | null {
-  if (typeof window === "undefined" || !isCrossOriginApi()) return null;
-  try {
-    return localStorage.getItem(AUTH_TOKEN_KEY);
-  } catch {
-    return null;
-  }
+export function setToken() {
+  if (typeof window === "undefined") return;
+  invalidateClientCaches();
+  clearLegacyTokens();
+  // A routing hint only. Authentication uses the API's HttpOnly cookie.
+  setCookie(TOKEN_KEY, "1", TOKEN_EXPIRY_DAYS);
 }
 
 export async function getWebSocketUrl(path: string): Promise<string> {
-  const wsProto = API_BASE.startsWith("https") ? "wss" : "ws";
-  const wsHost = API_BASE.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const wsProto = PUBLIC_API_BASE.startsWith("https") ? "wss" : "ws";
+  const wsHost = PUBLIC_API_BASE.replace(/^https?:\/\//, "").replace(/\/+$/, "");
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   try {
     const res = await api("/auth/ws-ticket", { method: "POST" });
@@ -79,34 +62,17 @@ export function removeToken() {
   if (typeof window === "undefined") return;
   invalidateClientCaches();
   deleteCookie(TOKEN_KEY);
-  deleteCookie("px_token");
-  try {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-  } catch {}
+  clearLegacyTokens();
 }
 
 export async function logout() {
-  const authToken = getAuthToken();
+  const response = await fetch(`${API_BASE}/auth/logout`, {
+    method: "POST",
+    credentials: "include",
+    keepalive: true,
+  });
+  if (!response.ok) throw new Error("Sign-out could not be confirmed");
   removeToken();
-
-  if (typeof window !== "undefined" && "caches" in window) {
-    caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).catch(() => {});
-  }
-
-  try {
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
-    await fetch(`${API_BASE}/auth/logout`, {
-      method: "POST",
-      credentials: "include",
-      keepalive: true,
-      headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
-      signal: controller?.signal,
-    }).finally(() => {
-      if (timer) clearTimeout(timer);
-    });
-  } catch {}
 }
 
 export function resolveImageUrl(url?: string | null): string {
@@ -120,7 +86,7 @@ export function resolveImageUrl(url?: string | null): string {
     // Only allow URLs from the API base domain or known CDN domains
     try {
       const parsed = new URL(url);
-      const apiHost = new URL(API_BASE).hostname;
+      const apiHost = new URL(PUBLIC_API_BASE).hostname;
       const allowedHosts = [
         apiHost,
         "s3.amazonaws.com",
@@ -164,10 +130,8 @@ export function getCategoryFallbackImage(category?: string | null): string {
 export async function api(path: string, options: RequestInit = {}) {
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
 
-  const authToken = getAuthToken();
   const headers: Record<string, string> = {
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
-    ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
     ...(options.headers as Record<string, string> | undefined),
   };
 
@@ -175,6 +139,7 @@ export async function api(path: string, options: RequestInit = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     headers,
+    cache: "no-store",
     credentials: "include", // Ensures httpOnly cookies are sent automatically
   });
 

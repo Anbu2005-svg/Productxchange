@@ -52,8 +52,14 @@ const nextConfig = {
     ];
   },
   async rewrites() {
-    const apiBase = (process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000").replace(/\/+$/, "");
+    // Proxy HTTP through the frontend so even cross-site deployments can use
+    // a first-party HttpOnly cookie. Compose resolves the API by service name.
+    const apiBase = (process.env.API_INTERNAL_BASE || process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000").replace(/\/+$/, "");
     return [
+      {
+        source: "/api/:path*",
+        destination: `${apiBase}/:path*`,
+      },
       {
         source: "/uploads/:path*",
         destination: `${apiBase}/uploads/:path*`,
