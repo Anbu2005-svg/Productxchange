@@ -5,15 +5,21 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, Request, Response
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload
 from sqlalchemy import cast
 from geoalchemy2 import Geography
 from geoalchemy2.functions import ST_MakePoint, ST_SetSRID, ST_Distance, ST_DWithin
 
 from app.core.database import get_db, is_sqlite
 from app.core.config import settings
+from app.core.public_cache import (
+    DEFAULT_TTL_SECONDS as PUBLIC_CATALOG_CACHE_TTL_SECONDS,
+    build_cache_key,
+    invalidate_public_catalog_cache,
+    public_catalog_cache,
+)
 from app.core.security import get_current_user, get_optional_current_user, is_safe_image_url
 from app.core.rate_limit import check_rate_limit
 from app.models.user import User
@@ -27,6 +33,19 @@ router = APIRouter(prefix="/products", tags=["products"])
 
 
 LISTING_LIFETIME = timedelta(days=30)
+PUBLIC_CATALOG_CACHE_CONTROL = "public, max-age=0, s-maxage=10, stale-while-revalidate=30"
+PUBLIC_CATEGORIES_CACHE_CONTROL = "public, max-age=300, s-maxage=300, stale-while-revalidate=600"
+_FEED_DEFERRED_COLUMNS = (
+    defer(Product.embedding),
+    defer(Product.ai_suggested_category),
+    defer(Product.ai_suggested_price),
+    defer(Product.ai_suggested_description),
+)
+_FEED_SELLER_LOAD_OPTION = joinedload(Product.seller).load_only(
+    User.id,
+    User.college,
+    User.is_blocked_flag,
+)
 
 
 def listing_is_expired(product):
@@ -239,12 +258,14 @@ def create_product(payload: ProductCreate, user: User = Depends(get_current_user
     db.flush()
     notify_matching_searches(db, product, user)
     db.commit()
+    invalidate_public_catalog_cache()
     db.refresh(product)
     return _sanitize_product_out(product, user, db)
 
 
 @router.get("")
 def list_products(
+    request: Request,
     response: Response,
     category: Optional[str] = None,
     transaction_type: Optional[str] = None,
@@ -263,7 +284,38 @@ def list_products(
     if min_price is not None and max_price is not None and min_price > max_price:
         raise HTTPException(status_code=400, detail="min_price cannot be greater than max_price")
 
-    query = db.query(Product).options(joinedload(Product.seller)).filter(
+    condition = (condition.strip() or None) if condition is not None else None
+    has_auth_credential = bool(
+        request.headers.get("authorization") or request.cookies.get("access_token")
+    )
+    can_public_cache = user is None and not has_auth_credential
+
+    cache_key: Optional[str] = None
+    cache_gen: Optional[int] = None
+    if can_public_cache:
+        cache_key = build_cache_key(
+            "products:list",
+            category=category,
+            transaction_type=transaction_type,
+            condition=condition,
+            min_price=float(min_price) if min_price is not None else None,
+            max_price=float(max_price) if max_price is not None else None,
+            college=college.strip() if college is not None else None,
+            has_3d=has_3d,
+            q=q.strip() if q is not None else None,
+            skip=int(skip),
+            limit=int(limit),
+        )
+        hit, cached_raw = public_catalog_cache.get(cache_key)
+        if hit:
+            payload = json.loads(cached_raw)
+            response.headers["X-Total-Count"] = str(payload["total_count"])
+            response.headers["Cache-Control"] = PUBLIC_CATALOG_CACHE_CONTROL
+            response.headers["Vary"] = "Authorization, Cookie"
+            return payload
+        cache_gen = public_catalog_cache.generation
+
+    query = db.query(Product).options(_FEED_SELLER_LOAD_OPTION, *_FEED_DEFERRED_COLUMNS).filter(
         Product.status == ProductStatus.ACTIVE,
         Product.created_at > discovery_cutoff(),
     )
@@ -274,7 +326,7 @@ def list_products(
     if transaction_type:
         query = query.filter(Product.transaction_type == transaction_type)
     if condition:
-        safe_condition = _escape_like_pattern(condition.strip())
+        safe_condition = _escape_like_pattern(condition)
         query = query.filter(Product.condition.ilike(f"%{safe_condition}%"))
     if min_price is not None:
         query = query.filter(Product.price >= min_price)
@@ -297,17 +349,34 @@ def list_products(
     if skip == 0 and not has_more:
         total_count = len(items)
     else:
-        total_count = query.count()
+        total_count = query.with_entities(func.count(Product.id)).order_by(None).scalar() or 0
     response.headers["X-Total-Count"] = str(total_count)
 
     # Batch-fetch watchlist & deal states to eliminate N+1 query overhead
     saved_ids, confirmed_ids = _fetch_product_batch_context(db, items, user)
 
+    serialized_items = [
+        _sanitize_product_out(p, user, db, saved_ids=saved_ids, confirmed_ids=confirmed_ids)
+        for p in items
+    ]
+    if can_public_cache and cache_key is not None:
+        payload = {
+            "items": [item.model_dump(mode="json") for item in serialized_items],
+            "has_more": has_more,
+            "total_count": total_count,
+        }
+        public_catalog_cache.set(
+            cache_key,
+            json.dumps(payload),
+            ttl=PUBLIC_CATALOG_CACHE_TTL_SECONDS,
+            expected_generation=cache_gen,
+        )
+        response.headers["Cache-Control"] = PUBLIC_CATALOG_CACHE_CONTROL
+        response.headers["Vary"] = "Authorization, Cookie"
+        return payload
+
     return {
-        "items": [
-            _sanitize_product_out(p, user, db, saved_ids=saved_ids, confirmed_ids=confirmed_ids)
-            for p in items
-        ],
+        "items": serialized_items,
         "has_more": has_more,
         "total_count": total_count,
     }
@@ -345,7 +414,7 @@ def nearby_products(
 
     query = (
         db.query(Product, distance_expr)
-        .options(joinedload(Product.seller))
+        .options(_FEED_SELLER_LOAD_OPTION, *_FEED_DEFERRED_COLUMNS)
         .filter(Product.status == ProductStatus.ACTIVE, Product.created_at > discovery_cutoff())
         .filter(ST_DWithin(Product.location, point, radius_km * 1000))
     )
@@ -394,8 +463,9 @@ def nearby_products(
 
 
 @router.get("/categories")
-def list_categories():
+def list_categories(response: Response):
     """List standard product categories used across the platform."""
+    response.headers["Cache-Control"] = PUBLIC_CATEGORIES_CACHE_CONTROL
     return [
         "Textbooks & Study Material",
         "Electronics & Gadgets",
@@ -408,8 +478,15 @@ def list_categories():
 
 
 @router.get("/campuses")
-def list_campuses(db: Session = Depends(get_db)):
+def list_campuses(response: Response, db: Session = Depends(get_db)):
     """List campuses with active listings count for multi-campus discovery."""
+    cache_key = build_cache_key("products:campuses")
+    hit, cached_raw = public_catalog_cache.get(cache_key)
+    if hit:
+        response.headers["Cache-Control"] = PUBLIC_CATALOG_CACHE_CONTROL
+        return json.loads(cached_raw)
+    cache_gen = public_catalog_cache.generation
+
     results = (
         db.query(User.college, func.count(Product.id))
         .join(Product, Product.seller_id == User.id)
@@ -432,6 +509,13 @@ def list_campuses(db: Session = Depends(get_db)):
     for preset in preset_colleges:
         if preset.lower() not in existing:
             campuses.append({"college": preset, "count": 0})
+    public_catalog_cache.set(
+        cache_key,
+        json.dumps(campuses),
+        ttl=PUBLIC_CATALOG_CACHE_TTL_SECONDS,
+        expected_generation=cache_gen,
+    )
+    response.headers["Cache-Control"] = PUBLIC_CATALOG_CACHE_CONTROL
     return campuses
 
 
@@ -454,7 +538,7 @@ def recommended_products(
         )
         category_list = [c[0] for c in bought_categories if c[0]]
 
-    query = db.query(Product).options(joinedload(Product.seller)).filter(
+    query = db.query(Product).options(_FEED_SELLER_LOAD_OPTION, *_FEED_DEFERRED_COLUMNS).filter(
         Product.status == ProductStatus.ACTIVE,
         Product.created_at > discovery_cutoff(),
     )
@@ -567,7 +651,7 @@ def get_saved_products(
 
     saved_query = (
         db.query(Product)
-        .options(joinedload(Product.seller))
+        .options(_FEED_SELLER_LOAD_OPTION, *_FEED_DEFERRED_COLUMNS)
         .filter(Product.id.in_(product_ids), Product.status != ProductStatus.REMOVED)
     )
     products = _apply_blocked_filters(saved_query, user, db).all()
@@ -656,6 +740,7 @@ def update_product(product_id: int, payload: ProductUpdate, user: User = Depends
         else:
             setattr(product, field, value)
     db.commit()
+    invalidate_public_catalog_cache()
     db.refresh(product)
     return _sanitize_product_out(product, user, db)
 
@@ -706,6 +791,7 @@ def delete_product(product_id: int, user: User = Depends(get_current_user), db: 
             _products_logger.debug("Failed to clean up listing images: %s", type(exc).__name__)
 
     db.commit()
+    invalidate_public_catalog_cache()
     return {"message": "Listing removed"}
 
 
@@ -771,6 +857,7 @@ def bump_product(product_id: int, user: User = Depends(get_current_user), db: Se
     product.created_at = func.now()
     product.expiry_reminded = False
     db.commit()
+    invalidate_public_catalog_cache()
     db.refresh(product)
     return _sanitize_product_out(product, user, db)
 
@@ -874,6 +961,7 @@ def upload_image(
             product.has_3d = True
 
     db.commit()
+    invalidate_public_catalog_cache()
     db.refresh(product)
     return {
         "url": url,
@@ -958,6 +1046,7 @@ def convert_to_3d(
     product.has_3d = True
     product.image_angles = json.dumps(angles)
     db.commit()
+    invalidate_public_catalog_cache()
     db.refresh(product)
 
     return {

@@ -619,9 +619,9 @@ export default function HomePage() {
             </h2>
           </div>
           <div className="flex gap-3 overflow-x-auto scrollbar-none pb-2 -mx-1 px-1">
-            {recommended.map((p) => (
+            {recommended.map((p, idx) => (
               <div key={p.id} className="w-48 sm:w-56 shrink-0">
-                <ProductCard product={p} />
+                <ProductCard product={p} priority={idx < 4} />
               </div>
             ))}
           </div>
@@ -685,8 +685,12 @@ export default function HomePage() {
         </div>
       ) : !loading && products.length > 0 ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-          {products.map((p) => (
-            <ProductCard key={p.id} product={p} />
+          {products.map((p, idx) => (
+            <ProductCard
+              key={p.id}
+              product={p}
+              priority={idx < 4 && (recommended.length === 0 || hasActiveFilters)}
+            />
           ))}
         </div>
       ) : null}

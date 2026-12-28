@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
 
 from app.core.database import get_db
+from app.core.public_cache import invalidate_public_catalog_cache
 from app.core.security import get_current_admin, sanitize_text
 from app.models.user import User
 from app.models.product import Product, ProductStatus
@@ -133,6 +134,7 @@ def suspend_user(user_id: int, current_admin: User = Depends(get_current_admin),
     user.is_blocked_flag = True
     user.session_version = (user.session_version or 0) + 1
     db.commit()
+    invalidate_public_catalog_cache()
     return {"message": "User suspended"}
 
 
@@ -143,6 +145,7 @@ def unsuspend_user(user_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="User not found")
     user.is_blocked_flag = False
     db.commit()
+    invalidate_public_catalog_cache()
     return {"message": "User reinstated"}
 
 
@@ -153,6 +156,7 @@ def remove_listing(product_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Product not found")
     product.status = ProductStatus.REMOVED
     db.commit()
+    invalidate_public_catalog_cache()
     return {"message": "Listing removed"}
 
 

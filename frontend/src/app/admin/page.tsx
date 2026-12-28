@@ -513,7 +513,7 @@ export default function AdminPage() {
                         <div className="flex items-center gap-2.5">
                           <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-surface-muted text-xs font-medium text-text">
                             {u.avatar_url ? (
-                              <img src={resolveImageUrl(u.avatar_url)} alt="Avatar" className="h-full w-full object-cover" />
+                              <img src={resolveImageUrl(u.avatar_url)} alt="Avatar" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                             ) : (
                               u.full_name?.charAt(0) || u.email.charAt(0).toUpperCase()
                             )}

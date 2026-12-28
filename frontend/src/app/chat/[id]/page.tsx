@@ -3,8 +3,20 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { api, getCurrentUserCached, invalidateUnreadChatCache, User, getToken, getWebSocketUrl, Product, resolveImageUrl } from "@/lib/api";
-import VoiceCallModal from "@/components/VoiceCallModal";
+
+const VoiceCallModal = dynamic(() => import("@/components/VoiceCallModal"), {
+  ssr: false,
+  loading: () => (
+    <span
+      aria-hidden="true"
+      className="inline-flex h-8 items-center rounded-md border border-border bg-surface-muted px-2.5 text-xs text-text-tertiary opacity-60"
+    >
+      <span className="hidden sm:inline">Call</span>
+    </span>
+  ),
+});
 import {
   ArrowLeft,
   Send,
@@ -293,6 +305,7 @@ export default function ChatThreadPage() {
                 <img
                   src={resolveImageUrl(product.image_urls[0])}
                   alt={product.title}
+                  decoding="async"
                   className="h-full w-full object-cover"
                 />
               ) : (

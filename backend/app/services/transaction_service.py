@@ -10,6 +10,7 @@ from app.models.user import User
 from app.routers.notifications import create_notification
 from app.core.email import send_transactional_email
 from app.core.config import settings
+from app.core.public_cache import invalidate_public_catalog_cache
 
 
 class TransactionService:
@@ -188,6 +189,7 @@ class TransactionService:
             "/deals"
         )
         self.db.commit()
+        invalidate_public_catalog_cache()
         self.db.refresh(tx)
         self._send_notification_email(
             notify_id,
@@ -211,6 +213,7 @@ class TransactionService:
         else:
             raise HTTPException(status_code=403, detail="Not a party to this transaction")
 
+        status_changed = False
         # Double-party completion: requires both buyer and seller to mark complete
         if tx.buyer_completed and tx.seller_completed:
             self._assert_transition(tx.state, TransactionState.COMPLETED)
@@ -225,6 +228,7 @@ class TransactionService:
                     tx.rental_returned = False
                 else:
                     tx.product.status = ProductStatus.SOLD
+                status_changed = True
             # Notify both parties
             create_notification(
                 self.db, tx.buyer_id, "DEAL_COMPLETED",
@@ -240,6 +244,8 @@ class TransactionService:
             )
 
         self.db.commit()
+        if status_changed:
+            invalidate_public_catalog_cache()
         self.db.refresh(tx)
         return tx
 
@@ -285,6 +291,7 @@ class TransactionService:
             "/deals"
         )
         self.db.commit()
+        invalidate_public_catalog_cache()
         self.db.refresh(tx)
         self._send_notification_email(
             tx.seller_id,
@@ -315,6 +322,7 @@ class TransactionService:
             "/deals"
         )
         self.db.commit()
+        invalidate_public_catalog_cache()
         self.db.refresh(tx)
         return tx
 

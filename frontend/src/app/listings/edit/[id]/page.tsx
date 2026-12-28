@@ -3,20 +3,35 @@
 import { useEffect, useState, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import {
   api,
+  getCurrentUserCached,
   Product,
   resolveImageUrl,
   uploadProductImage,
   uploadProductImageWithAngle,
   convertProductTo3D,
 } from "@/lib/api";
-import MultiAnglePhotoStudio, {
-  AngleData,
-  AnglePreviews,
-} from "@/components/MultiAnglePhotoStudio";
-import CameraCaptureModal from "@/components/CameraCaptureModal";
+import type { AngleData, AnglePreviews } from "@/components/MultiAnglePhotoStudio";
 import { useToast } from "@/components/Toast";
+
+const MultiAnglePhotoStudio = dynamic(
+  () => import("@/components/MultiAnglePhotoStudio"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-64 rounded-lg border border-border bg-surface-muted flex items-center justify-center text-xs text-text-tertiary">
+        Loading 3D photo studio…
+      </div>
+    ),
+  }
+);
+
+const CameraCaptureModal = dynamic(
+  () => import("@/components/CameraCaptureModal"),
+  { ssr: false }
+);
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import Select from "@/components/ui/Select";
@@ -77,7 +92,7 @@ export default function EditListingPage() {
   useEffect(() => {
     async function load() {
       try {
-        const user = await api("/auth/me").catch(() => null);
+        const user = await getCurrentUserCached().catch(() => null);
         if (!user) {
           router.push(`/login?redirect=/listings/edit/${id}`);
           return;
@@ -402,6 +417,8 @@ export default function EditListingPage() {
                       <img
                         src={resolveImageUrl(url)}
                         alt={`Photo ${idx + 1}`}
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover"
                       />
                       <span className="absolute bottom-1 right-1 rounded bg-black/60 px-1 text-[10px] text-white">
@@ -418,6 +435,7 @@ export default function EditListingPage() {
                       <img
                         src={url}
                         alt={`New upload ${idx + 1}`}
+                        decoding="async"
                         className="h-full w-full object-cover"
                       />
                       <button
@@ -484,12 +502,14 @@ export default function EditListingPage() {
         </form>
       </div>
 
-      <CameraCaptureModal
-        isOpen={showCameraModal}
-        title="Take item photo"
-        onCapture={(file) => addNewFiles([file])}
-        onClose={() => setShowCameraModal(false)}
-      />
+      {showCameraModal && (
+        <CameraCaptureModal
+          isOpen={showCameraModal}
+          title="Take item photo"
+          onCapture={(file) => addNewFiles([file])}
+          onClose={() => setShowCameraModal(false)}
+        />
+      )}
     </div>
   );
 }

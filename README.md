@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **245 Backend Tests across 30 Modules (`243 passed, 2 skipped, 0 warnings` without PG)** + **2 Frontend Security Tests** • **13 App Routes & Proxy Middleware Compiled** • **0 Dependency CVEs & CI/CD Green**
+> **Status:** Production-Ready PWA & Enterprise API • **258 Backend Tests across 32 Modules (`256 passed, 2 skipped, 0 warnings` without PG)** + **2 Frontend Security Tests** • **13 App Routes & Proxy Middleware Compiled** • **0 Dependency CVEs & CI/CD Green**
 
 ---
 
@@ -45,6 +45,9 @@ Local verification covered the production build, Chromium login and cookie-based
 - **Fast Batched Chat Inbox (`/chat/inbox`)**: Added `GET /chat/inbox` in [chat.py](backend/app/routers/chat.py) and updated [chat/page.tsx](frontend/src/app/chat/page.tsx) to fetch conversations, real counterparty names, last message previews, and per-thread unread counts in one batched call — fixing both the `N+1` message-fetch loop and the bug where opening `/chat` silently marked unread messages as read.
 - **Zero-Stall WebSocket Fallback Without Redis**: Updated `ConnectionManager` in [websocket.py](backend/app/core/websocket.py) with `_redis_backoff_until` so single-worker/no-Redis environments skip `redis.publish(...)` immediately with `0ms` latency instead of waiting on TCP socket timeouts per chat message, typing event, or WebRTC signal.
 - **Frontend API Deduplication & Instant Feed Loading**: Added shared in-flight request deduplication and short-TTL caching (`getCurrentUserCached()`, `getUnreadChatCount()`, `getCampuses()`) in [api.ts](frontend/src/lib/api.ts) shared across [Navbar.tsx](frontend/src/components/Navbar.tsx) and [MobileBottomNav.tsx](frontend/src/components/MobileBottomNav.tsx); removed the 250ms initial mount/chip delay and duplicate geolocation re-fetch on [page.tsx](frontend/src/app/page.tsx); parallelized initial loads via `Promise.all` on [deals/page.tsx](frontend/src/app/deals/page.tsx) and [chat/[id]/page.tsx](frontend/src/app/chat/%5Bid%5D/page.tsx); and enabled `decoding="async"` on [ProductCard.tsx](frontend/src/components/ProductCard.tsx) images.
+- **Deferred Feed Columns & Anonymous Public Catalog Cache**: Deferred heavy `Product` columns (`embedding`, `ai_suggested_category`, `ai_suggested_price`, `ai_suggested_description`), narrowed `joinedload(Product.seller).load_only(...)` to only the 3 serialized/filter `User` fields across `list_products`, `nearby_products`, `recommended_products`, and `get_saved_products`, and switched pagination counts to `func.count(Product.id)`. Added a thread-safe bounded LRU TTL cache (`128` entries, `15s` TTL) in [public_cache.py](backend/app/core/public_cache.py) for anonymous `GET /products` and `GET /products/campuses` (`Cache-Control: public, max-age=0, s-maxage=10, stale-while-revalidate=30`, `Vary: Authorization, Cookie`) plus `public, max-age=300, s-maxage=300, stale-while-revalidate=600` on `/products/categories`, with immediate invalidation across [products.py](backend/app/routers/products.py), [transaction_service.py](backend/app/services/transaction_service.py), [admin.py](backend/app/routers/admin.py), and [auth.py](backend/app/routers/auth.py). `add_security_headers` in [main.py](backend/app/main.py) preserves endpoint-set `Cache-Control` while defaulting all authenticated and `/auth/*` responses to `private, no-store`.
+- **PostgreSQL `pg_trgm` Search Indexes (Alembic `0006`)**: Added [0006_pg_trgm_search_indexes.py](backend/alembic/versions/0006_pg_trgm_search_indexes.py) (`0006` ➔ `0005`, PostgreSQL-guarded) installing `pg_trgm` into `extensions` when present (otherwise default schema), resolving `gin_trgm_ops` dynamically, and creating 4 GIN indexes (`ix_products_title_trgm`, `ix_products_description_trgm`, `ix_products_condition_trgm`, `ix_users_college_trgm`) for `.ilike()` searches. Already applied and verified on live Supabase (`pg_trgm` v1.6 in `extensions`, 4 GIN indexes active, 0 new security advisor warnings); run `python -m alembic upgrade head` from `backend` on other PostgreSQL deployments.
+- **Frontend Code-Splitting & Image Priority**: Converted conditional heavy client components (`Product3DViewer`, `MultiAnglePhotoStudio`, `BarcodeScannerModal`, `CameraCaptureModal`, `UpiPaymentModal`, `VoiceCallModal`) to `next/dynamic(..., { ssr: false })`, switched profile/listing/edit pages to `getCurrentUserCached()`, and added `priority` (`loading="eager"` + `fetchPriority="high"`) on above-the-fold feed/hero images vs `loading="lazy"` + `decoding="async"` below the fold — cutting `/listings/new` First Load JS by `31.98 KB` (`-23.9%`) and `/listings/edit/[id]` by `20.41 KB` (`-18.7%`).
 
 ## Executive Summary & Abstract
 
@@ -85,7 +88,7 @@ The platform addresses core student-marketplace vulnerabilities: stranger danger
   - [Step 12: Test Progressive Web App (PWA) & Offline Mode](#step-12-test-progressive-web-app-pwa--offline-mode)
   - [Step 13: Run the Complete Automated Test Suite](#step-13-run-the-complete-automated-test-suite)
 - [4. Quickstart & Local Setup](#quickstart--local-setup)
-- [5. Complete Verification & Test Suite Matrix (200 Tests)](#complete-verification--test-suite-matrix)
+- [5. Complete Verification & Test Suite Matrix (258 Tests)](#complete-verification--test-suite-matrix)
 - [6. Tech Stack & Architecture](#tech-stack--architecture)
 - [7. Project Structure](#project-structure)
 - [8. Author & Academic Acknowledgement](#author--academic-acknowledgement)
@@ -132,6 +135,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **32** | *"ok test all features and all test are passes and worked if you want create new test to test also ?"* | Added production fail-fast guard in `config.py` requiring Supabase credentials when `STORAGE_BACKEND="supabase"`, upgraded test `JWT_SECRET` to 42 bytes in `conftest.py` (clearing all 324 `InsecureKeyLengthWarning`s) and removed dead analytics cache hooks, added `test_security_hardening_coverage.py` (10 tests covering fail-fast config, env helpers, handshake subkey, account deletion cleanup, per-`(email, ip)` lockout, Redis failure tracking, WS call cooldown across reconnect, WS origin normalization, staging headers, and full WS-ticket E2E journey), and ran live full-stack sandbox E2E (`29/29 PASSED`). | **235 Tests across 29 Modules (`234 passed, 1 skipped, 0 warnings`)** • **29/29 Live Sandbox E2E** |
 | **33** | *"ok update the new changes in readme and push it to github with perfect commit name ?"* | Reliability & infra polish across 16 files: lazy Redis auto-reconnect with 30s backoff in `rate_limit.py` and `security.py`; moved `init_db()` into FastAPI `lifespan`, added `break` in rate-limit middleware, and upgraded `GET /health` to verify DB connectivity (`SELECT 1`, `503` on failure); offloaded blocking WebSocket DB calls to threads via `asyncio.to_thread(...)` in `chat.py` and `notifications.py`; deferred transaction notification emails after `db.commit()` in a daemon thread; bounded `/admin/users` `skip`/`limit` query params and added exception chaining (`raise ... from exc`); restricted `localStorage` `px_auth_token` fallback in `api.ts` to cross-origin APIs only (`isCrossOriginApi()`); added Redis healthcheck in `docker-compose.yml`; fixed ECS task-def rollout in `deploy.yml`, unified Terraform VPC/Secrets/IAM/CloudWatch logs (`ecs.tf`, `main.tf`, `rds.tf`, `variables.tf`); and re-enabled `E722` & `F821` in `ruff.toml`. | **234 passed, 1 skipped, 0 warnings** • **Strict Ruff Clean** • **Next.js 16 Build Clean** |
 | **34** | *"ok run and test these uncommited changes ?"* & *"ok what changes you will automatically do you can do rest tell me how to do ?"* | Session & deployment security hardening (Supabase migration `0005` applied & verified; Vercel `NEXT_PUBLIC_API_BASE` verified live): DB-backed `revoked_sessions` logout surviving worker restarts/Redis failures, PostgreSQL RLS & revoked `PUBLIC`/`anon`/`authenticated` grants across all 15 app tables (`0005`), explicit dev-mode allowlist, bcrypt 72 UTF-8 byte validation, `Cache-Control: no-store` on auth responses, session-bound WebSocket tickets (closing active WS with `1008` on logout), first-party `/api/*` Next.js proxy removing `localStorage` `px_auth_token`, Service Worker v5 (`px-pwa-v5`) caching public assets only, `.dockerignore` files, `ENV ENV=production` in `backend/Dockerfile`, read-only Compose mounts, and `npm test` wired into `ci.yml`. | **245 Tests across 30 Modules (`243 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 2/2** • **15/15 `/api/*` Proxy Sandbox** |
+| **35** | *"free performance optimization sweep (backend feed/cache, pg_trgm migration, frontend dynamic imports)"* | Executed full-stack free performance optimization sweep: added `defer()`/`load_only()` on feed queries and `func.count(Product.id)` pagination counts, bounded 15s/128-entry LRU TTL cache (`public_cache.py`) with `Cache-Control: public, max-age=0, s-maxage=10, stale-while-revalidate=30` + `Vary: Authorization, Cookie` for anonymous `GET /products` & `/campuses` (`public, max-age=300, s-maxage=300, stale-while-revalidate=600` on `/categories`), immediate cache invalidation across `products.py`/`transaction_service.py`/`admin.py`/`auth.py`, Alembic `0006_pg_trgm_search_indexes.py` applied & verified on live Supabase (`pg_trgm` in `extensions` schema, 4 GIN indexes, 0 new warnings), and frontend `next/dynamic` lazy-loading + `getCurrentUserCached()` + image `priority`/`loading="lazy"` cutting `/listings/new` by `31.98 KB` (`-23.9%`) and `/listings/edit/[id]` by `20.41 KB` (`-18.7%`). Follow-up independent `teamwork` review caught and fixed `condition=""` vs `condition=" "` cache-key normalization and kept `private, no-store` whenever `Authorization` or `access_token` cookies are present. Added `test_performance_optimizations.py` (7 tests) and `test_search_indexes_migration.py` (6 tests). | **258 Tests across 32 Modules (`256 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 2/2 & Next.js Build Clean** • **9/9 Live `/api/*` Proxy & Cache-Isolation Checks** |
 
 ---
 
@@ -371,13 +375,13 @@ npm run dev
 ---
 
 ### Step 13: Run the Complete Automated Test Suite
-Run all 200 automated unit, integration, and security tests across all 24 modules:
+Run all 258 automated unit, integration, and security tests across all 32 backend modules:
 ```powershell
 .\venv\Scripts\python.exe -m pytest backend/tests -v
 ```
 **Expected Output**:
 ```
-200 passed, 1 warning in 64.73s (0:01:04) — 100% Pass Rate across 24 Modules
+256 passed, 2 skipped (PG-only), 0 warnings — across 32 Modules (+ 2 frontend npm test)
 ```
 
 ---
@@ -430,7 +434,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **245 backend tests across 30 test modules** (`243 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **2 frontend security tests** (`npm test`):
+The project is backed by **258 backend tests across 32 test modules** (`256 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **2 frontend security tests** (`npm test`):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -464,7 +468,9 @@ The project is backed by **245 backend tests across 30 test modules** (`243 pass
 | 28 | `test_performance_and_inbox.py` | 4 | Batched `/chat/inbox` unread preservation & metadata, product batch pickup/deal checks, WebSocket Redis backoff skipping, and managed pooler defaults (`8+4`, `:6543` detection) |
 | 29 | `test_security_hardening_coverage.py` | 10 | Production Supabase config fail-fast, env/proxy helpers, domain-separated handshake PIN subkey, account-deletion cleanup, per-`(email, ip)` login lockout, Redis failure tracking, WS call cooldown across reconnect, WS origin normalization, staging headers, and full WS-ticket E2E journey |
 | 30 | `test_session_and_deployment_security.py` | 10 | Explicit dev-mode allowlist, bcrypt 72 UTF-8 byte boundary, DB-backed logout across worker restarts/Redis failures, cookie logout closing active WS tickets (`1008`), `.dockerignore` hygiene, and PostgreSQL RLS/grant verification (`PX_TEST_POSTGRES=1`) |
-| | **Total Tests** | **245** | **30 backend modules (`243 passed, 2 PG-only skipped, 0 warnings` locally) + 2 frontend `npm test`** |
+| 31 | `test_performance_optimizations.py` | 7 | Bounded 15s/128-entry LRU TTL cache (`public_cache.py`), anonymous `/products` & `/campuses` & `/categories` cache/headers, `condition` whitespace & auth-header/cookie isolation, mutation invalidations across `products`/`transactions`/`admin`/`auth`, authenticated isolation, and deferred columns + seller `load_only()` across feed endpoints |
+| 32 | `test_search_indexes_migration.py` | 6 | Alembic `0006` -> `0005` single-head chain, PostgreSQL dialect guards, dynamic `pg_trgm` schema resolution (`extensions` vs default), 4 GIN trigram indexes matching `products.py` `.ilike()` columns, and safe `downgrade()` |
+| | **Total Tests** | **258** | **32 backend modules (`256 passed, 2 PG-only skipped, 0 warnings` locally) + 2 frontend `npm test`** |
 
 ---
 
@@ -497,7 +503,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 245 Backend Pytest Tests (30 Modules; 243 pass + 2 PG-only skip, 0 warnings locally) + 2 Frontend Security Tests
+    ├── 258 Backend Pytest Tests (32 Modules; 256 pass + 2 PG-only skip, 0 warnings locally) + 2 Frontend Security Tests
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -521,7 +527,7 @@ productxchange/
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 30 automated pytest modules (245 tests)
+│   ├── tests/                # 32 automated pytest modules (258 tests)
 │   ├── requirements.txt      # Python dependencies
 │   └── seed_demo.py          # Demo data generator for local testing
 ├── frontend/

@@ -41,7 +41,7 @@ function getCategoryIcon(cat?: string | null) {
   return <Package className="w-8 h-8 text-text-tertiary" strokeWidth={1.5} />;
 }
 
-export default function ProductCard({ product }: { product: Product }) {
+export default function ProductCard({ product, priority = false }: { product: Product; priority?: boolean }) {
   const images = product.image_urls || [];
   const firstImage = images.length > 0 ? resolveImageUrl(images[0]) : null;
   const [imgError, setImgError] = useState(!firstImage);
@@ -91,8 +91,9 @@ export default function ProductCard({ product }: { product: Product }) {
           <img
             src={firstImage}
             alt={product.title}
-            loading="lazy"
+            loading={priority ? "eager" : "lazy"}
             decoding="async"
+            fetchPriority={priority ? "high" : undefined}
             onError={() => setImgError(true)}
             className="w-full h-full object-cover transition-opacity duration-150"
           />

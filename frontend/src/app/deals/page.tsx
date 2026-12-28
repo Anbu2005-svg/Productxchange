@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import {
   api,
   getCurrentUserCached,
@@ -18,8 +19,21 @@ import { DealCardSkeleton } from "@/components/Skeleton";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import Badge, { TypeTag } from "@/components/ui/Badge";
-import UpiPaymentModal from "@/components/UpiPaymentModal";
 import { sanitizeRupeeInput } from "@/lib/upi";
+
+const UpiPaymentModal = dynamic(() => import("@/components/UpiPaymentModal"), {
+  ssr: false,
+  loading: () => (
+    <div
+      role="status"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+    >
+      <div className="rounded-md border border-border bg-surface px-4 py-3 text-xs text-text-secondary">
+        Loading payment QR…
+      </div>
+    </div>
+  ),
+});
 import {
   Check,
   X,
@@ -533,6 +547,8 @@ export default function DealsPage() {
                     <img
                       src={resolveImageUrl(tx.product?.image_urls[0])}
                       alt={tx.product?.title || "Item"}
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover"
                     />
                   ) : (

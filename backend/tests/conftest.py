@@ -127,8 +127,10 @@ def db():
 
 @pytest.fixture(autouse=True)
 def clean_tables(db):
+    from app.core.public_cache import invalidate_public_catalog_cache
     from app.core.rate_limit import _local_rate_store
     from app.routers.auth import _local_login_attempts, _local_otp_store, _local_otp_failures, _local_otp_cooldowns
+    invalidate_public_catalog_cache()
     _local_rate_store.clear()
     _local_login_attempts.clear()
     _local_otp_store.clear()
@@ -157,6 +159,7 @@ def clean_tables(db):
         db.execute(sa.text("PRAGMA foreign_keys=ON;"))
     except Exception:
         pass
+    invalidate_public_catalog_cache()
     _local_rate_store.clear()
     _local_login_attempts.clear()
     _local_otp_store.clear()

@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { api, getToken } from "@/lib/api";
+import { getCurrentUserCached, getToken } from "@/lib/api";
 
 export default function ProfileRedirect() {
   const router = useRouter();
@@ -13,7 +13,7 @@ export default function ProfileRedirect() {
       return;
     }
 
-    api("/auth/me")
+    getCurrentUserCached()
       .then((user) => router.replace(`/profile/${user.id}`))
       .catch(() => router.push("/login"));
   }, [router]);

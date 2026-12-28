@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   api,
+  getCurrentUserCached,
   resolveImageUrl,
   uploadAvatar,
   updateProfile,
@@ -126,7 +127,7 @@ export default function UserProfilePage() {
       router.replace(`/login?redirect=/profile/${id}`);
       return;
     }
-    api("/auth/me").then(setCurrentUser).catch(() => setCurrentUser(null));
+    getCurrentUserCached().then(setCurrentUser).catch(() => setCurrentUser(null));
 
     loadProfile();
   }, [id, router]);
@@ -449,6 +450,8 @@ export default function UserProfilePage() {
                         <img
                           src={resolveImageUrl(p.image_urls[0])}
                           alt={p.title}
+                          loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover"
                         />
                       ) : (

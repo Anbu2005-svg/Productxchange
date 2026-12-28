@@ -18,6 +18,7 @@ from jwt.exceptions import InvalidTokenError as JWTError
 
 from app.core.database import get_db
 from app.core.config import settings
+from app.core.public_cache import invalidate_public_catalog_cache
 from app.core.security import (
     hash_password, verify_password, create_access_token, get_current_user,
     revoke_token, _extract_token, oauth2_scheme, SessionIdentity,
@@ -867,13 +868,18 @@ def me(user: User = Depends(get_current_user)):
 
 @router.patch("/me", response_model=UserOut)
 def update_profile(payload: UserUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    college_changed = False
     if payload.full_name is not None:
         user.full_name = payload.full_name.strip() or None
     if payload.college is not None:
-        user.college = payload.college.strip() or None
+        new_college = payload.college.strip() or None
+        college_changed = new_college != user.college
+        user.college = new_college
     # Security: Phone numbers CANNOT be updated via PATCH /auth/me.
     # All phone updates and bindings must go through /auth/otp/request and /auth/otp/verify.
     db.commit()
+    if college_changed:
+        invalidate_public_catalog_cache()
     db.refresh(user)
     return user
 
@@ -1036,6 +1042,7 @@ def delete_account(user: User = Depends(get_current_user), db: Session = Depends
     user.full_name = "Deleted Student"
     user.avatar_url = None
     db.commit()
+    invalidate_public_catalog_cache()
     if old_avatar_url:
         from app.routers.products import _delete_storage_file
         _delete_storage_file(old_avatar_url)

@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import {
   api,
   uploadProductImage,
@@ -12,18 +13,35 @@ import {
   compressImage,
   getToken,
 } from "@/lib/api";
-import MultiAnglePhotoStudio, {
-  AngleData,
-  AnglePreviews,
-} from "@/components/MultiAnglePhotoStudio";
+import type { AngleData, AnglePreviews } from "@/components/MultiAnglePhotoStudio";
 import { useToast } from "@/components/Toast";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import Select from "@/components/ui/Select";
 import { TypeTag } from "@/components/ui/Badge";
-import BarcodeScannerModal from "@/components/BarcodeScannerModal";
-import CameraCaptureModal from "@/components/CameraCaptureModal";
-import { BookMetadata } from "@/lib/isbn";
+import type { BookMetadata } from "@/lib/isbn";
+
+const MultiAnglePhotoStudio = dynamic(
+  () => import("@/components/MultiAnglePhotoStudio"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-64 rounded-lg border border-border bg-surface-muted flex items-center justify-center text-xs text-text-tertiary">
+        Loading 3D photo studio…
+      </div>
+    ),
+  }
+);
+
+const BarcodeScannerModal = dynamic(
+  () => import("@/components/BarcodeScannerModal"),
+  { ssr: false }
+);
+
+const CameraCaptureModal = dynamic(
+  () => import("@/components/CameraCaptureModal"),
+  { ssr: false }
+);
 import {
   Camera,
   Layers,
@@ -551,7 +569,7 @@ export default function NewListingPage() {
                         key={idx}
                         className="group relative aspect-4/3 overflow-hidden rounded-md border border-border bg-surface-muted"
                       >
-                        <img src={url} alt={`Upload ${idx + 1}`} className="h-full w-full object-cover" />
+                        <img src={url} alt={`Upload ${idx + 1}`} decoding="async" className="h-full w-full object-cover" />
                         {idx === 0 && (
                           <span className="absolute left-2 top-2 rounded bg-surface px-1.5 py-0.5 text-xs font-medium text-text shadow-xs">
                             Cover
@@ -947,19 +965,23 @@ export default function NewListingPage() {
         </div>
 
         {/* Barcode / ISBN Scanner Modal */}
-        <BarcodeScannerModal
-          isOpen={showBarcodeModal}
-          onClose={() => setShowBarcodeModal(false)}
-          onBookFound={handleBookDetected}
-        />
+        {showBarcodeModal && (
+          <BarcodeScannerModal
+            isOpen={showBarcodeModal}
+            onClose={() => setShowBarcodeModal(false)}
+            onBookFound={handleBookDetected}
+          />
+        )}
 
         {/* Direct Camera Capture Modal */}
-        <CameraCaptureModal
-          isOpen={showCameraModal}
-          title="Take item photo"
-          onCapture={(file) => addSelectedFiles([file])}
-          onClose={() => setShowCameraModal(false)}
-        />
+        {showCameraModal && (
+          <CameraCaptureModal
+            isOpen={showCameraModal}
+            title="Take item photo"
+            onCapture={(file) => addSelectedFiles([file])}
+            onClose={() => setShowCameraModal(false)}
+          />
+        )}
       </div>
     </div>
   );

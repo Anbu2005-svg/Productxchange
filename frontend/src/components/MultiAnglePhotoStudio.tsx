@@ -1,8 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
-import Product3DViewer from "@/components/Product3DViewer";
-import CameraCaptureModal from "@/components/CameraCaptureModal";
+import dynamic from "next/dynamic";
 import {
   Camera,
   Upload,
@@ -19,6 +18,19 @@ import {
   Eye,
   EyeOff,
 } from "lucide-react";
+
+const Product3DViewer = dynamic(() => import("@/components/Product3DViewer"), {
+  ssr: false,
+  loading: () => (
+    <div className="aspect-[4/3] sm:aspect-[16/10] max-h-[460px] w-full rounded-md bg-surface-muted flex items-center justify-center text-xs text-text-tertiary">
+      Loading 3D preview…
+    </div>
+  ),
+});
+
+const CameraCaptureModal = dynamic(() => import("@/components/CameraCaptureModal"), {
+  ssr: false,
+});
 
 export interface AngleData {
   front?: File | null;
@@ -446,18 +458,20 @@ export default function MultiAnglePhotoStudio({
         </div>
       )}
 
-      <CameraCaptureModal
-        isOpen={Boolean(cameraTargetAngle)}
-        title={
-          cameraTargetAngle
-            ? `Take photo: ${ANGLE_SLOTS.find((s) => s.key === cameraTargetAngle)?.label || cameraTargetAngle}`
-            : "Take a photo"
-        }
-        onCapture={(file) => {
-          if (cameraTargetAngle) handleFileSelect(cameraTargetAngle, file);
-        }}
-        onClose={() => setCameraTargetAngle(null)}
-      />
+      {Boolean(cameraTargetAngle) && (
+        <CameraCaptureModal
+          isOpen={Boolean(cameraTargetAngle)}
+          title={
+            cameraTargetAngle
+              ? `Take photo: ${ANGLE_SLOTS.find((s) => s.key === cameraTargetAngle)?.label || cameraTargetAngle}`
+              : "Take a photo"
+          }
+          onCapture={(file) => {
+            if (cameraTargetAngle) handleFileSelect(cameraTargetAngle, file);
+          }}
+          onClose={() => setCameraTargetAngle(null)}
+        />
+      )}
     </div>
   );
 }

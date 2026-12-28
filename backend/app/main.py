@@ -106,7 +106,7 @@ async def rate_limiting_middleware(request: Request, call_next):
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response: Response = await call_next(request)
-    if not request.url.path.startswith("/uploads/"):
+    if not request.url.path.startswith("/uploads/") and "cache-control" not in response.headers:
         response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"

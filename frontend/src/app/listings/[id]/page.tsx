@@ -6,6 +6,7 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import {
   api,
+  getCurrentUserCached,
   Product,
   resolveImageUrl,
   User,
@@ -15,8 +16,16 @@ import {
   getToken,
 } from "@/lib/api";
 import ProductCard from "@/components/ProductCard";
-import Product3DViewer from "@/components/Product3DViewer";
 import { useToast } from "@/components/Toast";
+
+const Product3DViewer = dynamic(() => import("@/components/Product3DViewer"), {
+  ssr: false,
+  loading: () => (
+    <div className="aspect-[4/3] sm:aspect-[16/10] max-h-[460px] w-full rounded-md bg-surface-muted border border-border flex items-center justify-center text-xs text-text-tertiary">
+      Loading 3D viewer…
+    </div>
+  ),
+});
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
@@ -110,7 +119,7 @@ export default function ListingDetailPage() {
       return;
     }
 
-    api("/auth/me").then(setCurrentUser).catch(() => setCurrentUser(null));
+    getCurrentUserCached().then(setCurrentUser).catch(() => setCurrentUser(null));
 
     api(`/products/${id}`)
       .then((data) => {
@@ -379,6 +388,8 @@ export default function ListingDetailPage() {
                   <img
                     src={resolveImageUrl(currentImage)}
                     alt={product.title}
+                    decoding="async"
+                    fetchPriority="high"
                     className="w-full h-full object-cover"
                   />
                 ) : (
@@ -400,6 +411,8 @@ export default function ListingDetailPage() {
                       <img
                         src={resolveImageUrl(img)}
                         alt={`Thumbnail ${idx + 1}`}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover"
                       />
                     </button>
@@ -487,6 +500,8 @@ export default function ListingDetailPage() {
                     <img
                       src={resolveImageUrl(product.seller.avatar_url)}
                       alt={product.seller.full_name || "Seller"}
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover"
                     />
                   ) : (
