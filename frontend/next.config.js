@@ -21,7 +21,7 @@ const nextConfig = {
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' data: https://fonts.gstatic.com",
       `img-src 'self' data: blob: https: ${apiBase}`,
-      `connect-src 'self' ${apiBase} ${wsBase} https://*.supabase.co https://openlibrary.org https://www.googleapis.com https://*.basemaps.cartocdn.com`,
+      `connect-src 'self' ${apiBase} ${wsBase} https://*.supabase.co https://openlibrary.org https://www.googleapis.com https://*.basemaps.cartocdn.com https://api.mapbox.com https://*.tiles.mapbox.com`,
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'",

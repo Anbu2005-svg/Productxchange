@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **258 Backend Tests across 32 Modules (`256 passed, 2 skipped, 0 warnings` without PG)** + **2 Frontend Security Tests** • **13 App Routes & Proxy Middleware Compiled** • **0 Dependency CVEs & CI/CD Green**
+> **Status:** Production-Ready PWA & Enterprise API • **258 Backend Tests across 32 Modules (`256 passed, 2 skipped, 0 warnings` without PG)** + **5 Frontend Tests (Security & Mapbox)** • **13 App Routes & Proxy Middleware Compiled** • **0 Dependency CVEs & CI/CD Green**
 
 ---
 
@@ -48,6 +48,12 @@ Local verification covered the production build, Chromium login and cookie-based
 - **Deferred Feed Columns & Anonymous Public Catalog Cache**: Deferred heavy `Product` columns (`embedding`, `ai_suggested_category`, `ai_suggested_price`, `ai_suggested_description`), narrowed `joinedload(Product.seller).load_only(...)` to only the 3 serialized/filter `User` fields across `list_products`, `nearby_products`, `recommended_products`, and `get_saved_products`, and switched pagination counts to `func.count(Product.id)`. Added a thread-safe bounded LRU TTL cache (`128` entries, `15s` TTL) in [public_cache.py](backend/app/core/public_cache.py) for anonymous `GET /products` and `GET /products/campuses` (`Cache-Control: public, max-age=0, s-maxage=10, stale-while-revalidate=30`, `Vary: Authorization, Cookie`) plus `public, max-age=300, s-maxage=300, stale-while-revalidate=600` on `/products/categories`, with immediate invalidation across [products.py](backend/app/routers/products.py), [transaction_service.py](backend/app/services/transaction_service.py), [admin.py](backend/app/routers/admin.py), and [auth.py](backend/app/routers/auth.py). `add_security_headers` in [main.py](backend/app/main.py) preserves endpoint-set `Cache-Control` while defaulting all authenticated and `/auth/*` responses to `private, no-store`.
 - **PostgreSQL `pg_trgm` Search Indexes (Alembic `0006`)**: Added [0006_pg_trgm_search_indexes.py](backend/alembic/versions/0006_pg_trgm_search_indexes.py) (`0006` ➔ `0005`, PostgreSQL-guarded) installing `pg_trgm` into `extensions` when present (otherwise default schema), resolving `gin_trgm_ops` dynamically, and creating 4 GIN indexes (`ix_products_title_trgm`, `ix_products_description_trgm`, `ix_products_condition_trgm`, `ix_users_college_trgm`) for `.ilike()` searches. Already applied and verified on live Supabase (`pg_trgm` v1.6 in `extensions`, 4 GIN indexes active, 0 new security advisor warnings); run `python -m alembic upgrade head` from `backend` on other PostgreSQL deployments.
 - **Frontend Code-Splitting & Image Priority**: Converted conditional heavy client components (`Product3DViewer`, `MultiAnglePhotoStudio`, `BarcodeScannerModal`, `CameraCaptureModal`, `UpiPaymentModal`, `VoiceCallModal`) to `next/dynamic(..., { ssr: false })`, switched profile/listing/edit pages to `getCurrentUserCached()`, and added `priority` (`loading="eager"` + `fetchPriority="high"`) on above-the-fold feed/hero images vs `loading="lazy"` + `decoding="async"` below the fold — cutting `/listings/new` First Load JS by `31.98 KB` (`-23.9%`) and `/listings/edit/[id]` by `20.41 KB` (`-18.7%`).
+
+### Mapbox Map & Geocoding Integration Update
+
+- **Mapbox Styles Static Tiles & Auto Theme Sync**: Added [mapbox.ts](frontend/src/lib/mapbox.ts) and upgraded [CampusMap.tsx](frontend/src/components/CampusMap.tsx) to render crisp 512px `@2x` Mapbox tiles (`streets-v12` in light mode, `dark-v11` in dark mode, and `satellite-streets-v12` via a **Streets / Satellite** toggle) configured through `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` in `frontend/.env.local` (documented in [frontend/.env.example](frontend/.env.example) and wired into [frontend/Dockerfile](frontend/Dockerfile) and [docker-compose.yml](docker-compose.yml)).
+- **Campus & Landmark Geocoding Search**: Added debounced Mapbox Geocoding v5 search (*"Jump to campus or area..."*) biased toward the user's location, with coordinate-bounds validation, escape/outside-click dismissal, and automatic initial fly-to centering once browser geolocation resolves.
+- **Security Hardening & Resilient Fallback**: Enforces `pk.*` public token validation (safely rejecting/warning on `sk.*` secret keys), tightens `Content-Security-Policy` `connect-src` in [next.config.js](frontend/next.config.js) to allow only `https://api.mapbox.com` and `https://*.tiles.mapbox.com` (excluding telemetry hosts), strips unused third-party CDN marker icons, and automatically falls back to OpenStreetMap/CARTO tiles if no token is set or if Mapbox requests fail. Verified via 3 unit tests in [mapbox.test.cjs](frontend/tests/mapbox.test.cjs).
 
 ## Executive Summary & Abstract
 
@@ -136,6 +142,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **33** | *"ok update the new changes in readme and push it to github with perfect commit name ?"* | Reliability & infra polish across 16 files: lazy Redis auto-reconnect with 30s backoff in `rate_limit.py` and `security.py`; moved `init_db()` into FastAPI `lifespan`, added `break` in rate-limit middleware, and upgraded `GET /health` to verify DB connectivity (`SELECT 1`, `503` on failure); offloaded blocking WebSocket DB calls to threads via `asyncio.to_thread(...)` in `chat.py` and `notifications.py`; deferred transaction notification emails after `db.commit()` in a daemon thread; bounded `/admin/users` `skip`/`limit` query params and added exception chaining (`raise ... from exc`); restricted `localStorage` `px_auth_token` fallback in `api.ts` to cross-origin APIs only (`isCrossOriginApi()`); added Redis healthcheck in `docker-compose.yml`; fixed ECS task-def rollout in `deploy.yml`, unified Terraform VPC/Secrets/IAM/CloudWatch logs (`ecs.tf`, `main.tf`, `rds.tf`, `variables.tf`); and re-enabled `E722` & `F821` in `ruff.toml`. | **234 passed, 1 skipped, 0 warnings** • **Strict Ruff Clean** • **Next.js 16 Build Clean** |
 | **34** | *"ok run and test these uncommited changes ?"* & *"ok what changes you will automatically do you can do rest tell me how to do ?"* | Session & deployment security hardening (Supabase migration `0005` applied & verified; Vercel `NEXT_PUBLIC_API_BASE` verified live): DB-backed `revoked_sessions` logout surviving worker restarts/Redis failures, PostgreSQL RLS & revoked `PUBLIC`/`anon`/`authenticated` grants across all 15 app tables (`0005`), explicit dev-mode allowlist, bcrypt 72 UTF-8 byte validation, `Cache-Control: no-store` on auth responses, session-bound WebSocket tickets (closing active WS with `1008` on logout), first-party `/api/*` Next.js proxy removing `localStorage` `px_auth_token`, Service Worker v5 (`px-pwa-v5`) caching public assets only, `.dockerignore` files, `ENV ENV=production` in `backend/Dockerfile`, read-only Compose mounts, and `npm test` wired into `ci.yml`. | **245 Tests across 30 Modules (`243 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 2/2** • **15/15 `/api/*` Proxy Sandbox** |
 | **35** | *"free performance optimization sweep (backend feed/cache, pg_trgm migration, frontend dynamic imports)"* | Executed full-stack free performance optimization sweep: added `defer()`/`load_only()` on feed queries and `func.count(Product.id)` pagination counts, bounded 15s/128-entry LRU TTL cache (`public_cache.py`) with `Cache-Control: public, max-age=0, s-maxage=10, stale-while-revalidate=30` + `Vary: Authorization, Cookie` for anonymous `GET /products` & `/campuses` (`public, max-age=300, s-maxage=300, stale-while-revalidate=600` on `/categories`), immediate cache invalidation across `products.py`/`transaction_service.py`/`admin.py`/`auth.py`, Alembic `0006_pg_trgm_search_indexes.py` applied & verified on live Supabase (`pg_trgm` in `extensions` schema, 4 GIN indexes, 0 new warnings), and frontend `next/dynamic` lazy-loading + `getCurrentUserCached()` + image `priority`/`loading="lazy"` cutting `/listings/new` by `31.98 KB` (`-23.9%`) and `/listings/edit/[id]` by `20.41 KB` (`-18.7%`). Follow-up independent `teamwork` review caught and fixed `condition=""` vs `condition=" "` cache-key normalization and kept `private, no-store` whenever `Authorization` or `access_token` cookies are present. Added `test_performance_optimizations.py` (7 tests) and `test_search_indexes_migration.py` (6 tests). | **258 Tests across 32 Modules (`256 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 2/2 & Next.js Build Clean** • **9/9 Live `/api/*` Proxy & Cache-Isolation Checks** |
+| **36** | *"integrate mapbox api key for maps... make it full secure and bug-free"* | Integrated Mapbox Static Tiles (512px `@2x` Streets/Dark/Satellite) and Geocoding v5 campus search (`mapbox.ts`, `CampusMap.tsx`), added `pk.*` validation & `sk.*` secret-key guard, automatic CARTO/OSM error fallback, async GPS centering, tight CSP `connect-src` rules in `next.config.js`, Docker build arg support, and 3 unit tests (`mapbox.test.cjs`). | **258 Backend Tests + 5 Frontend `npm test` (`5/5` Passed)** • **Next.js 16 Build & `tsc --noEmit` Clean** |
 
 ---
 
@@ -381,7 +388,7 @@ Run all 258 automated unit, integration, and security tests across all 32 backen
 ```
 **Expected Output**:
 ```
-256 passed, 2 skipped (PG-only), 0 warnings — across 32 Modules (+ 2 frontend npm test)
+256 passed, 2 skipped (PG-only), 0 warnings — across 32 Modules (+ 5 frontend npm test)
 ```
 
 ---
@@ -434,7 +441,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **258 backend tests across 32 test modules** (`256 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **2 frontend security tests** (`npm test`):
+The project is backed by **258 backend tests across 32 test modules** (`256 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **5 frontend tests** (`npm test`: 2 security tests + 3 Mapbox integration tests):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -470,7 +477,7 @@ The project is backed by **258 backend tests across 32 test modules** (`256 pass
 | 30 | `test_session_and_deployment_security.py` | 10 | Explicit dev-mode allowlist, bcrypt 72 UTF-8 byte boundary, DB-backed logout across worker restarts/Redis failures, cookie logout closing active WS tickets (`1008`), `.dockerignore` hygiene, and PostgreSQL RLS/grant verification (`PX_TEST_POSTGRES=1`) |
 | 31 | `test_performance_optimizations.py` | 7 | Bounded 15s/128-entry LRU TTL cache (`public_cache.py`), anonymous `/products` & `/campuses` & `/categories` cache/headers, `condition` whitespace & auth-header/cookie isolation, mutation invalidations across `products`/`transactions`/`admin`/`auth`, authenticated isolation, and deferred columns + seller `load_only()` across feed endpoints |
 | 32 | `test_search_indexes_migration.py` | 6 | Alembic `0006` -> `0005` single-head chain, PostgreSQL dialect guards, dynamic `pg_trgm` schema resolution (`extensions` vs default), 4 GIN trigram indexes matching `products.py` `.ilike()` columns, and safe `downgrade()` |
-| | **Total Tests** | **258** | **32 backend modules (`256 passed, 2 PG-only skipped, 0 warnings` locally) + 2 frontend `npm test`** |
+| | **Total Tests** | **258** | **32 backend modules (`256 passed, 2 PG-only skipped, 0 warnings` locally) + 5 frontend `npm test`** |
 
 ---
 
@@ -503,7 +510,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 258 Backend Pytest Tests (32 Modules; 256 pass + 2 PG-only skip, 0 warnings locally) + 2 Frontend Security Tests
+    ├── 258 Backend Pytest Tests (32 Modules; 256 pass + 2 PG-only skip, 0 warnings locally) + 5 Frontend Tests
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -539,11 +546,11 @@ productxchange/
 │   │   └── offline.html      # Standalone branded offline experience
 │   ├── src/
 │   │   ├── app/              # Next.js 16 App Router pages
-│   │   ├── components/       # UI components (MobileBottomNav, PwaInstallPrompt, BarcodeScannerModal, CameraCaptureModal, UpiPaymentModal, VoiceCallModal)
+│   │   ├── components/       # UI components (CampusMap, MobileBottomNav, PwaInstallPrompt, BarcodeScannerModal, CameraCaptureModal, UpiPaymentModal, VoiceCallModal)
 │   │   │   └── ui/           # 9 Shared UI Primitives (Button, Input, Select, Badge, Card, Modal...)
 │   │   ├── proxy.ts          # Login-first routing
-│   │   └── lib/              # Client API helper, ISBN lookup, UPI builder & QR matrix generator
-│   ├── tests/                # Frontend Node security tests (security.test.cjs)
+│   │   └── lib/              # Client API helper, Mapbox tiles/geocoding, ISBN lookup, UPI builder & QR matrix generator
+│   ├── tests/                # Frontend Node tests (security.test.cjs, mapbox.test.cjs)
 │   ├── package.json          # Node dependencies and scripts
 │   └── tailwind.config.js    # Design system configuration
 ├── ruff.toml                 # Ruff code formatting & linting configuration
