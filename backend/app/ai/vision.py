@@ -1,63 +1,244 @@
-"""Step 7a: image -> structured attributes (Qwen3-VL).
-Serve Qwen3-VL behind an OpenAI-compatible endpoint (vLLM / hosted) and set VISION_API_URL.
-Without it, returns empty suggestions so manual listing still works."""
+"""Step 7a: image -> structured attributes (+ title/description in one call).
+
+Fallback chain (includes only providers with configured credentials):
+1. Custom VISION_API_URL / LLM_API_URL (if set explicitly)
+2. Google AI Studio Gemini (GEMINI_API_KEY): gemini-3.5-flash-lite -> gemini-flash-lite-latest (on 503)
+3. OpenRouter (OPENROUTER_API_KEY): openrouter/free
+4. Groq (GROQ_API_KEY): qwen/qwen3.8-27b
+5. OpenAI (OPENAI_API_KEY): gpt-4o-mini
+
+Without any configured provider, returns an empty dict so manual listing entry keeps working.
+"""
 import base64
 import json
+import logging
 import os
 import httpx
 
-_openai_key = os.getenv("OPENAI_API_KEY", "")
-_openrouter_key = os.getenv("OPENROUTER_API_KEY", "")
-_groq_key = os.getenv("GROQ_API_KEY", "")
+from app.core.config import settings
 
-VISION_API_KEY = (
-    os.getenv("VISION_API_KEY")
-    or _openrouter_key
-    or _groq_key
-    or _openai_key
+logger = logging.getLogger("productxchange.ai")
+
+GEMINI_OPENAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODEL = "gemini-flash-lite-latest"
+
+OPENROUTER_OPENAI_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_DEFAULT_MODEL = "openrouter/free"
+
+GROQ_OPENAI_URL = "https://api.groq.com/openai/v1"
+GROQ_DEFAULT_MODEL = "qwen/qwen3.8-27b"
+
+OPENAI_URL = "https://api.openai.com/v1"
+OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
+
+CATEGORIES = (
+    "Textbooks & Study Material",
+    "Electronics & Gadgets",
+    "Lab Equipment & Calculators",
+    "Cycles & Mobility",
+    "Hostel & Room Essentials",
+    "Sports & Fitness",
+    "Other",
 )
 
-if not os.getenv("VISION_API_URL"):
-    if _openrouter_key:
-        VISION_API_URL = "https://openrouter.ai/api/v1"
-    elif _groq_key:
-        VISION_API_URL = "https://api.groq.com/openai/v1"
-    elif _openai_key:
-        VISION_API_URL = "https://api.openai.com/v1"
-    else:
-        VISION_API_URL = ""
-else:
-    VISION_API_URL = os.getenv("VISION_API_URL", "")
+PROMPT = (
+    "Identify this second-hand campus marketplace item and reply with JSON only (no markdown fences): "
+    '{"title":"","description":"","product_type":"","brand":"","model":"",'
+    f'"category":"one of: {", ".join(CATEGORIES)}",'
+    '"condition":"one of: Brand New, Like New, Good, Fair","features":[]}. '
+    "Keep title short (3-8 words) and description honest (2-3 short sentences)."
+)
 
-if not os.getenv("VISION_MODEL"):
-    if "openrouter" in VISION_API_URL:
-        VISION_MODEL = "qwen/qwen-2.5-vl-72b-instruct"
-    elif "groq" in VISION_API_URL:
-        VISION_MODEL = "llama-3.2-11b-vision-preview"
-    elif "openai" in VISION_API_URL:
-        VISION_MODEL = "gpt-4o-mini"
-    else:
-        VISION_MODEL = "Qwen/Qwen3-VL-8B-Instruct"
-else:
-    VISION_MODEL = os.getenv("VISION_MODEL", "")
 
-PROMPT = ("Identify this second-hand item. Reply with JSON only: "
-          '{"product_type":"","brand":"","model":"","category":"","condition":"new|good|fair|poor","features":[]}')
+def _cfg(name: str) -> str:
+    """Resolve config dynamically so .env (Pydantic settings) and os.environ both work."""
+    return (os.getenv(name) or getattr(settings, name, "") or "").strip()
+
+
+def chat_completions_url(api_url: str) -> str:
+    """Build /chat/completions without doubling /v1 on OpenAI-compatible paths like /v1beta/openai."""
+    base = api_url.rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    if base.endswith(("/v1", "/openai")):
+        return f"{base}/chat/completions"
+    return f"{base}/v1/chat/completions"
+
+
+def _default_model_for_url(api_url: str) -> str:
+    if "generativelanguage.googleapis.com" in api_url:
+        return GEMINI_DEFAULT_MODEL
+    if "openrouter" in api_url:
+        return OPENROUTER_DEFAULT_MODEL
+    if "groq" in api_url:
+        return GROQ_DEFAULT_MODEL
+    if "openai.com" in api_url:
+        return OPENAI_DEFAULT_MODEL
+    if "11434" in api_url:
+        return "llama3.2-vision"
+    return "Qwen/Qwen3-VL-8B-Instruct"
+
+
+def resolve_provider_chain(url_var: str, key_var: str, model_var: str) -> list[tuple[str, str, str, str]]:
+    """Build ordered list of (provider, api_url, api_key, model) candidates from configured keys/URLs."""
+    chain: list[tuple[str, str, str, str]] = []
+    seen_urls: set[str] = set()
+
+    gemini_key = _cfg("GEMINI_API_KEY")
+    openrouter_key = _cfg("OPENROUTER_API_KEY")
+    openrouter_model = _cfg("OPENROUTER_MODEL") or OPENROUTER_DEFAULT_MODEL
+    groq_key = _cfg("GROQ_API_KEY")
+    groq_model = _cfg("GROQ_MODEL") or GROQ_DEFAULT_MODEL
+    openai_key = _cfg("OPENAI_API_KEY")
+    explicit_url = _cfg(url_var)
+    explicit_key = _cfg(key_var)
+    explicit_model = _cfg(model_var)
+
+    def _add(provider: str, api_url: str, api_key: str, default_model: str):
+        normalized = api_url.rstrip("/")
+        if not normalized or normalized in seen_urls:
+            return
+        seen_urls.add(normalized)
+        # Apply generic VISION_MODEL/LLM_MODEL only to the primary entry so a Gemini model
+        # override is never mistakenly sent to OpenRouter or Groq during fallback.
+        model = explicit_model if (explicit_model and not chain) else default_model
+        chain.append((provider, normalized, api_key, model))
+
+    if explicit_url:
+        key = explicit_key
+        if not key:
+            if "generativelanguage.googleapis.com" in explicit_url:
+                key = gemini_key
+            elif "openrouter" in explicit_url:
+                key = openrouter_key
+            elif "groq" in explicit_url:
+                key = groq_key
+            elif "openai.com" in explicit_url:
+                key = openai_key
+            else:
+                key = gemini_key or openrouter_key or groq_key or openai_key
+        _add("custom", explicit_url, key, _default_model_for_url(explicit_url))
+
+    if gemini_key:
+        _add("gemini", GEMINI_OPENAI_URL, gemini_key, GEMINI_DEFAULT_MODEL)
+    if openrouter_key:
+        _add("openrouter", OPENROUTER_OPENAI_URL, openrouter_key, openrouter_model)
+    if groq_key:
+        _add("groq", GROQ_OPENAI_URL, groq_key, groq_model)
+    if openai_key:
+        _add("openai", OPENAI_URL, openai_key, OPENAI_DEFAULT_MODEL)
+
+    return chain
+
+
+def resolve_provider(url_var: str, key_var: str, model_var: str) -> tuple[str, str, str]:
+    """Return primary (api_url, api_key, model) for compatibility, or ('', '', '') if unconfigured."""
+    chain = resolve_provider_chain(url_var, key_var, model_var)
+    if not chain:
+        return "", "", ""
+    _, api_url, api_key, model = chain[0]
+    return api_url, api_key, model
+
+
+def detect_image_mime(image_bytes: bytes) -> str:
+    """Detect the real image MIME type from magic bytes."""
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(image_bytes) >= 12 and image_bytes.startswith(b"RIFF") and image_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
+
+
+def parse_json_object(text: str) -> dict:
+    """Parse a JSON object from model output, tolerating optional markdown fences."""
+    if not text or not isinstance(text, str):
+        return {}
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end <= start:
+        return {}
+    try:
+        parsed = json.loads(text[start : end + 1])
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def post_chat_completion(
+    api_url: str,
+    api_key: str,
+    model: str,
+    messages: list,
+    timeout: int = 30,
+) -> httpx.Response:
+    """POST to one OpenAI-compatible endpoint (retries Gemini once on HTTP 503)."""
+    url = chat_completions_url(api_url)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    r = httpx.post(url, json={"model": model, "messages": messages}, headers=headers, timeout=timeout)
+    if (
+        r.status_code == 503
+        and "generativelanguage.googleapis.com" in api_url
+        and model != GEMINI_FALLBACK_MODEL
+    ):
+        logger.warning("Gemini model %s returned 503; retrying with %s", model, GEMINI_FALLBACK_MODEL)
+        r = httpx.post(
+            url,
+            json={"model": GEMINI_FALLBACK_MODEL, "messages": messages},
+            headers=headers,
+            timeout=timeout,
+        )
+    r.raise_for_status()
+    return r
+
+
+def post_chat_with_fallback(
+    url_var: str,
+    key_var: str,
+    model_var: str,
+    messages: list,
+    timeout: int = 30,
+) -> httpx.Response | None:
+    """Try configured AI providers in order (Gemini -> OpenRouter -> Groq -> OpenAI)."""
+    chain = resolve_provider_chain(url_var, key_var, model_var)
+    if not chain:
+        return None
+
+    last_exc: httpx.HTTPError | None = None
+    for idx, (provider, api_url, api_key, model) in enumerate(chain):
+        try:
+            return post_chat_completion(api_url, api_key, model, messages, timeout=timeout)
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if idx + 1 < len(chain):
+                next_provider, _, _, next_model = chain[idx + 1]
+                logger.warning(
+                    "AI provider %s (%s) failed (%s); falling back to %s (%s)",
+                    provider,
+                    model,
+                    type(exc).__name__,
+                    next_provider,
+                    next_model,
+                )
+    if last_exc is not None:
+        raise last_exc
+    return None
+
 
 def analyze_image(image_bytes: bytes) -> dict:
-    if not VISION_API_URL:
+    mime = detect_image_mime(image_bytes)
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": PROMPT},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            ],
+        }
+    ]
+    r = post_chat_with_fallback("VISION_API_URL", "VISION_API_KEY", "VISION_MODEL", messages, timeout=30)
+    if r is None:
         return {}
-    b64 = base64.b64encode(image_bytes).decode()
-    body = {"model": VISION_MODEL, "messages": [{"role": "user", "content": [
-        {"type": "text", "text": PROMPT},
-        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}]}
-    base_url = VISION_API_URL.rstrip('/')
-    url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {VISION_API_KEY}"} if VISION_API_KEY else {}
-    r = httpx.post(url, json=body, headers=headers, timeout=60)
-    r.raise_for_status()
     text = r.json()["choices"][0]["message"]["content"]
-    try:
-        return json.loads(text[text.index("{"): text.rindex("}") + 1])
-    except ValueError:
-        return {}
+    return parse_json_object(text)

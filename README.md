@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **258 Backend Tests across 32 Modules (`256 passed, 2 skipped, 0 warnings` without PG)** + **5 Frontend Tests (Security & Mapbox)** • **13 App Routes & Proxy Middleware Compiled** • **0 Dependency CVEs & CI/CD Green**
+> **Status:** Production-Ready PWA & Enterprise API • **264 Backend Tests across 33 Modules (`262 passed, 2 skipped, 0 warnings` without PG)** + **5 Frontend Tests (Security & Mapbox)** • **13 App Routes & Proxy Middleware Compiled** • **0 Dependency CVEs & CI/CD Green**
 
 ---
 
@@ -54,6 +54,12 @@ Local verification covered the production build, Chromium login and cookie-based
 - **Mapbox Styles Static Tiles & Auto Theme Sync**: Added [mapbox.ts](frontend/src/lib/mapbox.ts) and upgraded [CampusMap.tsx](frontend/src/components/CampusMap.tsx) to render crisp 512px `@2x` Mapbox tiles (`streets-v12` in light mode, `dark-v11` in dark mode, and `satellite-streets-v12` via a **Streets / Satellite** toggle) configured through `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` in `frontend/.env.local` (documented in [frontend/.env.example](frontend/.env.example) and wired into [frontend/Dockerfile](frontend/Dockerfile) and [docker-compose.yml](docker-compose.yml)).
 - **Campus & Landmark Geocoding Search**: Added debounced Mapbox Geocoding v5 search (*"Jump to campus or area..."*) biased toward the user's location, with coordinate-bounds validation, escape/outside-click dismissal, and automatic initial fly-to centering once browser geolocation resolves.
 - **Security hardening & resilient fallback**: Enforces `pk.*` public token validation (safely rejecting/warning on `sk.*` secret keys), tightens `Content-Security-Policy` `connect-src` in [next.config.js](frontend/next.config.js) to allow only `https://api.mapbox.com` and `https://*.tiles.mapbox.com` (excluding telemetry hosts), strips unused third-party CDN marker icons, and automatically falls back to keyless OpenStreetMap tiles (`tile.openstreetmap.org`, with dark-mode tile filter) if no token is set or if Mapbox requests fail — avoiding CARTO's API-key watermark. Verified via 3 unit tests in [mapbox.test.cjs](frontend/tests/mapbox.test.cjs).
+
+### AI Photo Auto-Suggestion Update (Gemini → OpenRouter → Groq Fallback)
+
+- **Multi-Provider Fallback Chain**: Updated [config.py](backend/app/core/config.py), [vision.py](backend/app/ai/vision.py), [description.py](backend/app/ai/description.py), and [backend/.env.example](backend/.env.example) to load keys from both Pydantic `settings` (`.env`) and `os.environ` and automatically try configured providers in order: **Google AI Studio Gemini** (`GEMINI_API_KEY`: `gemini-3.5-flash-lite` with single-retry `503` fallback to `gemini-flash-lite-latest`) → **OpenRouter** (`OPENROUTER_API_KEY`: `openrouter/free`, overridable via `OPENROUTER_MODEL`) → **Groq** (`GROQ_API_KEY`: `qwen/qwen3.8-27b`, overridable via `GROQ_MODEL`) → optional **OpenAI** (`OPENAI_API_KEY`).
+- **Single-Call Latency, MIME & Safety Fixes**: Requests `title`, `description`, and attributes in one vision call (reused by [ai.py](backend/app/routers/ai.py)), fixes `/openai` URL building so `/v1/` is never doubled, detects real `image/png` / `image/webp` / `image/jpeg` MIME types from magic bytes, parses markdown-fenced JSON safely, preserves exact allowlisted category/condition strings (preventing `&` → `&amp;` mismatches), and returns clean `502` errors without leaking API keys.
+- **Frontend Photo Handling & Offline Test Isolation**: Updated [listings/new/page.tsx](frontend/src/app/listings/new/page.tsx) to pick the photo from the active tab, compress it (`1280px`, quality `0.8`) before calling `/ai/suggest-listing`, and match categories/conditions case-insensitively. Updated [conftest.py](backend/tests/conftest.py) to clear AI keys during pytest and added 6 mocked unit tests in [test_ai_gemini.py](backend/tests/test_ai_gemini.py). Live Google AI Studio checks verified `gemini-3.5-flash-lite` (`2/2` OK) and `gemini-flash-lite-latest` (`2/2` OK).
 
 ## Executive Summary & Abstract
 
@@ -143,6 +149,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **34** | *"ok run and test these uncommited changes ?"* & *"ok what changes you will automatically do you can do rest tell me how to do ?"* | Session & deployment security hardening (Supabase migration `0005` applied & verified; Vercel `NEXT_PUBLIC_API_BASE` verified live): DB-backed `revoked_sessions` logout surviving worker restarts/Redis failures, PostgreSQL RLS & revoked `PUBLIC`/`anon`/`authenticated` grants across all 15 app tables (`0005`), explicit dev-mode allowlist, bcrypt 72 UTF-8 byte validation, `Cache-Control: no-store` on auth responses, session-bound WebSocket tickets (closing active WS with `1008` on logout), first-party `/api/*` Next.js proxy removing `localStorage` `px_auth_token`, Service Worker v5 (`px-pwa-v5`) caching public assets only, `.dockerignore` files, `ENV ENV=production` in `backend/Dockerfile`, read-only Compose mounts, and `npm test` wired into `ci.yml`. | **245 Tests across 30 Modules (`243 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 2/2** • **15/15 `/api/*` Proxy Sandbox** |
 | **35** | *"free performance optimization sweep (backend feed/cache, pg_trgm migration, frontend dynamic imports)"* | Executed full-stack free performance optimization sweep: added `defer()`/`load_only()` on feed queries and `func.count(Product.id)` pagination counts, bounded 15s/128-entry LRU TTL cache (`public_cache.py`) with `Cache-Control: public, max-age=0, s-maxage=10, stale-while-revalidate=30` + `Vary: Authorization, Cookie` for anonymous `GET /products` & `/campuses` (`public, max-age=300, s-maxage=300, stale-while-revalidate=600` on `/categories`), immediate cache invalidation across `products.py`/`transaction_service.py`/`admin.py`/`auth.py`, Alembic `0006_pg_trgm_search_indexes.py` applied & verified on live Supabase (`pg_trgm` in `extensions` schema, 4 GIN indexes, 0 new warnings), and frontend `next/dynamic` lazy-loading + `getCurrentUserCached()` + image `priority`/`loading="lazy"` cutting `/listings/new` by `31.98 KB` (`-23.9%`) and `/listings/edit/[id]` by `20.41 KB` (`-18.7%`). Follow-up independent `teamwork` review caught and fixed `condition=""` vs `condition=" "` cache-key normalization and kept `private, no-store` whenever `Authorization` or `access_token` cookies are present. Added `test_performance_optimizations.py` (7 tests) and `test_search_indexes_migration.py` (6 tests). | **258 Tests across 32 Modules (`256 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 2/2 & Next.js Build Clean** • **9/9 Live `/api/*` Proxy & Cache-Isolation Checks** |
 | **36** | *"integrate mapbox api key for maps... make it full secure and bug-free"* | Integrated Mapbox Static Tiles (512px `@2x` Streets/Dark/Satellite) and Geocoding v5 campus search (`mapbox.ts`, `CampusMap.tsx`), added `pk.*` validation & `sk.*` secret-key guard, automatic keyless OpenStreetMap (`tile.openstreetmap.org`) fallback, async GPS centering, tight CSP `connect-src` rules in `next.config.js`, Docker build arg support, and 3 unit tests (`mapbox.test.cjs`). | **258 Backend Tests + 5 Frontend `npm test` (`5/5` Passed)** • **Next.js 16 Build & `tsc --noEmit` Clean** |
+| **37** | *"ok i use gemini api via google ai studio..."* & *"ok add openrouter if gemini fails and in last set grooq for qwen3.8-27b ?"* | Added Google AI Studio Gemini support (`gemini-3.5-flash-lite` with `503` retry to `gemini-flash-lite-latest`) plus automatic fallback chain to OpenRouter (`openrouter/free`) and Groq (`qwen/qwen3.8-27b`); fixed `/openai` URL builder, real PNG/WebP/JPEG MIME detection, single-call `title`/`description` reuse, allowlisted category `&` preservation, key-safe `502` errors, active-tab compressed image upload in `listings/new/page.tsx`, offline AI env isolation in `conftest.py`, and 6 mocked unit tests (`test_ai_gemini.py`). | **264 Backend Tests across 33 Modules (`262 passed, 2 skipped, 0 warnings`)** • **Live Gemini Verified (`2/2` Flash-Lite)** • **Frontend `npm test` 5/5 & `tsc` Clean** |
 
 ---
 
@@ -382,13 +389,13 @@ npm run dev
 ---
 
 ### Step 13: Run the Complete Automated Test Suite
-Run all 258 automated unit, integration, and security tests across all 32 backend modules:
+Run all 264 automated unit, integration, and security tests across all 33 backend modules:
 ```powershell
 .\venv\Scripts\python.exe -m pytest backend/tests -v
 ```
 **Expected Output**:
 ```
-256 passed, 2 skipped (PG-only), 0 warnings — across 32 Modules (+ 5 frontend npm test)
+262 passed, 2 skipped (PG-only), 0 warnings — across 33 Modules (+ 5 frontend npm test)
 ```
 
 ---
@@ -441,7 +448,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **258 backend tests across 32 test modules** (`256 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **5 frontend tests** (`npm test`: 2 security tests + 3 Mapbox integration tests):
+The project is backed by **264 backend tests across 33 test modules** (`262 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **5 frontend tests** (`npm test`: 2 security tests + 3 Mapbox integration tests):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -477,7 +484,8 @@ The project is backed by **258 backend tests across 32 test modules** (`256 pass
 | 30 | `test_session_and_deployment_security.py` | 10 | Explicit dev-mode allowlist, bcrypt 72 UTF-8 byte boundary, DB-backed logout across worker restarts/Redis failures, cookie logout closing active WS tickets (`1008`), `.dockerignore` hygiene, and PostgreSQL RLS/grant verification (`PX_TEST_POSTGRES=1`) |
 | 31 | `test_performance_optimizations.py` | 7 | Bounded 15s/128-entry LRU TTL cache (`public_cache.py`), anonymous `/products` & `/campuses` & `/categories` cache/headers, `condition` whitespace & auth-header/cookie isolation, mutation invalidations across `products`/`transactions`/`admin`/`auth`, authenticated isolation, and deferred columns + seller `load_only()` across feed endpoints |
 | 32 | `test_search_indexes_migration.py` | 6 | Alembic `0006` -> `0005` single-head chain, PostgreSQL dialect guards, dynamic `pg_trgm` schema resolution (`extensions` vs default), 4 GIN trigram indexes matching `products.py` `.ilike()` columns, and safe `downgrade()` |
-| | **Total Tests** | **258** | **32 backend modules (`256 passed, 2 PG-only skipped, 0 warnings` locally) + 5 frontend `npm test`** |
+| 33 | `test_ai_gemini.py` | 6 | Gemini `/v1beta/openai` URL builder, `.env`/settings loading, PNG/WebP MIME detection, XSS escaping & allowlisted `&` category preservation, `503` retry to `gemini-flash-lite-latest`, full `Gemini → OpenRouter → Groq (qwen/qwen3.8-27b)` fallback chain, and key-safe `502` errors |
+| | **Total Tests** | **264** | **33 backend modules (`262 passed, 2 PG-only skipped, 0 warnings` locally) + 5 frontend `npm test`** |
 
 ---
 
@@ -510,7 +518,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 258 Backend Pytest Tests (32 Modules; 256 pass + 2 PG-only skip, 0 warnings locally) + 5 Frontend Tests
+    ├── 264 Backend Pytest Tests (33 Modules; 262 pass + 2 PG-only skip, 0 warnings locally) + 5 Frontend Tests
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -534,7 +542,7 @@ productxchange/
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 32 automated pytest modules (258 tests)
+│   ├── tests/                # 33 automated pytest modules (264 tests)
 │   ├── requirements.txt      # Python dependencies
 │   └── seed_demo.py          # Demo data generator for local testing
 ├── frontend/

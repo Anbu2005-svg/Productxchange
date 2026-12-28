@@ -213,7 +213,9 @@ export default function NewListingPage() {
   }
 
   async function handleAiAnalyze() {
-    const targetPhoto = angleFiles.front || selectedFiles[0];
+    const targetPhoto = use3DStudio
+      ? angleFiles.front || selectedFiles[0]
+      : selectedFiles[0] || angleFiles.front;
     if (!targetPhoto) {
       setError("Please choose or upload a product photo first to use assisted fill.");
       return;
@@ -224,15 +226,21 @@ export default function NewListingPage() {
     setError(null);
 
     try {
-      const res = await suggestListingAI(targetPhoto);
+      const preparedPhoto = await compressImage(targetPhoto, 1280, 1280, 0.8);
+      const res = await suggestListingAI(preparedPhoto);
       if (res.title || res.description || res.suggested_price) {
+        const matchedCategory = CATEGORIES.find(
+          (c) => c.toLowerCase() === String(res.attributes?.category || "").toLowerCase()
+        );
+        const rawCond = String(res.attributes?.condition || "").toLowerCase();
+        const matchedCondition = CONDITIONS.find((c) => c.toLowerCase() === rawCond);
         setForm((prev) => ({
           ...prev,
           title: res.title || prev.title,
           description: res.description || prev.description,
           price: res.suggested_price != null ? String(res.suggested_price) : prev.price,
-          category: res.attributes?.category || prev.category,
-          condition: res.attributes?.condition ? capitalize(res.attributes.condition) : prev.condition,
+          category: matchedCategory || prev.category,
+          condition: matchedCondition || prev.condition,
         }));
         setAiNotice("Suggested title, description and category generated from your photo. You can edit them in the next steps.");
       } else {
@@ -243,10 +251,6 @@ export default function NewListingPage() {
     } finally {
       setAnalyzingAI(false);
     }
-  }
-
-  function capitalize(str: string) {
-    return str.charAt(0).toUpperCase() + str.slice(1).toLowerCase();
   }
 
   function validateStep(targetStep: number): boolean {

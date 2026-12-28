@@ -88,6 +88,20 @@ class Settings(BaseSettings):
     VAPID_PRIVATE_KEY: str = ""
     VAPID_SUBJECT: str = ""
 
+    # Optional AI listing assist (Gemini -> OpenRouter -> Groq fallback chain, or custom OpenAI-compatible URL)
+    GEMINI_API_KEY: str = ""
+    OPENROUTER_API_KEY: str = ""
+    OPENROUTER_MODEL: str = ""
+    GROQ_API_KEY: str = ""
+    GROQ_MODEL: str = ""
+    OPENAI_API_KEY: str = ""
+    VISION_API_URL: str = ""
+    VISION_API_KEY: str = ""
+    VISION_MODEL: str = ""
+    LLM_API_URL: str = ""
+    LLM_API_KEY: str = ""
+    LLM_MODEL: str = ""
+
     # Discovery defaults
     DEFAULT_SEARCH_RADIUS_KM: int = 10
     MAX_SEARCH_RADIUS_KM: int = 100

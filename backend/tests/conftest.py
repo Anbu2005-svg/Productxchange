@@ -15,9 +15,24 @@ from sqlalchemy.ext.compiler import compiles
 from geoalchemy2 import Geography
 from sqlalchemy.types import ARRAY, Text
 
-# Set test environment
+# Set test environment (keep AI tests offline even when backend/.env has live keys)
 os.environ["ENV"] = "development"
 os.environ["JWT_SECRET"] = "test-secret-key-productxchange-32bytes-min"
+for _ai_key in (
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_MODEL",
+    "GROQ_API_KEY",
+    "GROQ_MODEL",
+    "OPENAI_API_KEY",
+    "VISION_API_URL",
+    "VISION_API_KEY",
+    "VISION_MODEL",
+    "LLM_API_URL",
+    "LLM_API_KEY",
+    "LLM_MODEL",
+):
+    os.environ[_ai_key] = ""
 
 from app.main import app
 from app.core.database import get_db, Base
