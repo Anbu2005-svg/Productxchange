@@ -1,7 +1,7 @@
 export type MapStyleMode = "streets" | "satellite";
 
 export interface MapTileConfig {
-  provider: "mapbox" | "carto";
+  provider: "mapbox" | "osm";
   url: string;
   options: {
     attribution: string;
@@ -59,7 +59,7 @@ export function isMapboxSecretToken(token: string): boolean {
 
 /**
  * Builds the Leaflet tile URL and options for Mapbox Styles Static Tiles (512px @2x)
- * with an automatic OpenStreetMap/CARTO fallback when no valid token is configured
+ * with a keyless OpenStreetMap fallback when no valid token is configured
  * or when fallback mode is active.
  */
 export function getMapTileConfig({
@@ -95,13 +95,12 @@ export function getMapTileConfig({
     };
   }
 
-  const cartoVariant = dark ? "dark_all" : "voyager";
   return {
-    provider: "carto",
-    url: `https://{s}.basemaps.cartocdn.com/rastertiles/${cartoVariant}/{z}/{x}/{y}{r}.png`,
+    provider: "osm",
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     options: {
       attribution:
-        '&copy; <a href="https://carto.com/" target="_blank" rel="noopener noreferrer">CARTO</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
       maxZoom: 19,
     },
   };

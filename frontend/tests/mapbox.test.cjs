@@ -20,18 +20,18 @@ function loadMapboxModule(env = {}, fetchImpl) {
   return context.exports;
 }
 
-test("mapbox token validation and tile configs work with clean CARTO fallback", () => {
+test("mapbox token validation and tile configs work with clean OSM fallback", () => {
   const emptyMod = loadMapboxModule({});
   assert.equal(emptyMod.getMapboxAccessToken(), "");
   assert.equal(emptyMod.isMapboxPublicToken(""), false);
   const fallbackLight = emptyMod.getMapTileConfig({ dark: false });
-  assert.equal(fallbackLight.provider, "carto");
-  assert.match(fallbackLight.url, /voyager/);
+  assert.equal(fallbackLight.provider, "osm");
+  assert.match(fallbackLight.url, /tile\.openstreetmap\.org/);
 
   const secretMod = loadMapboxModule({ NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN: "sk.secret_token_should_not_be_used" });
   assert.equal(secretMod.isMapboxSecretToken(secretMod.getMapboxAccessToken()), true);
   assert.equal(secretMod.isMapboxPublicToken(secretMod.getMapboxAccessToken()), false);
-  assert.equal(secretMod.getMapTileConfig().provider, "carto");
+  assert.equal(secretMod.getMapTileConfig().provider, "osm");
 
   const token = "pk.eyJ1IjoiZGVtb3VzZXIiLCJhIjoiY2x0ZXN0MTIzNCJ9.signature";
   const quotedMod = loadMapboxModule({ NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN: ` "${token}" ` });
@@ -55,7 +55,7 @@ test("mapbox token validation and tile configs work with clean CARTO fallback", 
   assert.match(satellite.url, /satellite-streets-v12/);
 
   const forcedFallback = mod.getMapTileConfig({ forceFallback: true });
-  assert.equal(forcedFallback.provider, "carto");
+  assert.equal(forcedFallback.provider, "osm");
 });
 
 test("searchMapboxPlaces sanitizes queries, bounds coordinates, and flags auth errors", async () => {

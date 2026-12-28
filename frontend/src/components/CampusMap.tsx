@@ -350,7 +350,7 @@ export default function CampusMap({
   }
 
   return (
-    <div className="relative rounded-lg overflow-hidden border border-border bg-surface-muted">
+    <div className={`relative rounded-lg overflow-hidden border border-border bg-surface-muted ${isDark && !mapboxActive ? "px-osm-dark" : ""}`}>
       {/* Map Element */}
       <div ref={mapContainerRef} style={{ height, width: "100%", zIndex: 1 }} />
 
