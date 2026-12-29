@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **285 Backend Tests across 35 Modules (`283 passed, 2 skipped` without PG)** + **10 Frontend Tests (Security & Mapbox)** • **14 App Routes & Proxy Middleware Compiled** • **0 Frontend Vulnerabilities (`npm audit`) & CI/CD Hardened**
+> **Status:** Production-Ready PWA & Enterprise API • **290 Backend Tests across 35 Modules (`288 passed, 2 skipped` without PG)** + **11 Frontend Tests (Security & Mapbox)** • **14 App Routes & Proxy Middleware Compiled** • **0 Frontend Vulnerabilities (`npm audit`) & CI/CD Hardened**
 
 ---
 
@@ -72,6 +72,7 @@ Local verification covered the production build, Chromium login and cookie-based
 - **Supabase Storage Lockdown & Modal Input Focus Fix**: Removed the 3 open `anon`/`authenticated` `storage.objects` policies on the live `products` bucket (`INSERT`, `UPDATE`, `DELETE`), keeping only `Public read products bucket` (`SELECT` / `public`) so all media writes/deletes flow strictly through the Render backend (`SUPABASE_SERVICE_ROLE_KEY`). Fixed [Modal.tsx](frontend/src/components/ui/Modal.tsx) so typing/deleting inside modals (offer price, notes, reports, UPI editor) never loses focus back to the close button (stored `onClose` in a ref, focused the first form field once on open, and restored prior focus on close), with a regression test in [security.test.cjs](frontend/tests/security.test.cjs).
 - **Private WhatsApp-Style Voice Messages (Migration `0008`)**: Kept live WebRTC calling (`VoiceCallModal`) untouched and added encrypted-in-transit recorded voice notes stored in a private `voice_notes` table ([0008_voice_notes.py](backend/alembic/versions/0008_voice_notes.py), RLS enabled, zero `PUBLIC`/`anon`/`authenticated` grants, `CHECK` constraints for `<= 2 MB`, `0..120s`, strict MIME allowlist). Added `validate_audio_bytes()` in [media.py](backend/app/core/media.py) (WebM/Opus, OGG Opus/Vorbis, MP4/M4A, MP3 magic bytes), `POST /chat/conversations/{id}/voice` (`10/min` & `100/day` limits, live WebSocket broadcast), `GET /chat/conversations/{id}/voice/{voice_id}` (per-conversation ACL, block/IDOR checks, HTTP Range `206`/`416`, `private, no-store`, `nosniff`, `CORP: same-origin`, `CSP: default-src 'none'; sandbox`), GDPR export/erasure in [auth.py](backend/app/routers/auth.py), route-CSP preservation in [main.py](backend/app/main.py), offline storage isolation in [conftest.py](backend/tests/conftest.py), [VoiceNotePlayer.tsx](frontend/src/components/VoiceNotePlayer.tsx) (`1×`/`1.5×`/`2×` speed, scrubber, `preload="metadata"`), and the composer mic recorder in [chat/[id]/page.tsx](frontend/src/app/chat/%5Bid%5D/page.tsx).
 - **AES-256-GCM Voice Message Encryption at Rest**: Added [voice_crypto.py](backend/app/core/voice_crypto.py) encrypting every stored `voice_notes.audio_bytes` payload using a versioned envelope (`PXVN1\x01` + 12-byte CSPRNG nonce + AES-256-GCM ciphertext + 16-byte tag; `+34`-byte overhead, no DB migration required). Keys derive via `HKDF-SHA256` from optional `VOICE_ENCRYPTION_KEY` (with production entropy checks and a startup warning when falling back to domain-separated `JWT_SECRET` in [config.py](backend/app/core/config.py) and [.env.example](backend/.env.example)), AAD binds ciphertext to `(conversation_id, message_id)` to prevent cross-message/conversation transplantation, decryption fails closed with generic `HTTP 500` `"Unable to decrypt voice message."` in [chat.py](backend/app/routers/chat.py) (and validates any unprefixed legacy clip with `validate_audio_bytes()`), and [requirements.txt](backend/requirements.txt) explicitly pins `cryptography>=50.0.1`.
+- **Deep Security Review Hardening Sweep (14 Fixes)**: Added owner-prefixed product uploads (`prod_<user_id>_...`), media ownership enforcement on `POST /products`, `PATCH /products/{id}`, and `POST /products/{id}/3d-convert`, cross-reference-checked safe deletion with Supabase HTTP status checking + retry + warning logs ([products.py](backend/app/routers/products.py)); tightened `POST /auth/supabase/reset-password` to require a fresh (`<= 30 min`) `amr: recovery` JWT with single-use replay protection in `revoked_sessions`; completed GDPR erasure (`!deleted:` unusable `password_hash`, cleared listing `latitude`/`longitude`/`location`, and scrubbed recipient `NEW_MESSAGE` notification previews/caller names, plus SQLite `NULL` geography shim fixes in [database.py](backend/app/core/database.py)/[conftest.py](backend/tests/conftest.py)); unsubscribed and deleted browser `PushSubscription` rows on logout ([api.ts](frontend/src/lib/api.ts), [notifications.py](backend/app/routers/notifications.py), [auth.py](backend/app/routers/auth.py)); enforced uniform cooldown/config checks on `/auth/register/send-otp` and `/auth/register/send-link`; returned honest `503` on `/auth/otp/request` outside dev/test until an SMS gateway is configured; checked/logged Supabase `/auth/v1/recover` non-2xx responses; added `VOICE_ENCRYPTION_OLD_KEYS` rotation support and `reencrypt_voice_notes(db)` ([voice_crypto.py](backend/app/core/voice_crypto.py)); blocked modern `sb_publishable_*` public keys in `is_supabase_public_key()` ([config.py](backend/app/core/config.py)); switched [seed_demo.py](backend/seed_demo.py) to `settings.is_prod_env`; upgraded [migrate_to_postgres.py](backend/migrate_to_postgres.py) to run `alembic upgrade head` across all 16 tables (encrypting plaintext voice clips in transit) with `%`-escaped DB URLs in [env.py](backend/alembic/env.py); and wired `VOICE_ENCRYPTION_KEY` / `VOICE_ENCRYPTION_OLD_KEYS` in Terraform ([ecs.tf](infra/terraform/ecs.tf), [variables.tf](infra/terraform/variables.tf)).
 
 ## Executive Summary & Abstract
 
@@ -112,7 +113,7 @@ The platform addresses core student-marketplace vulnerabilities: stranger danger
   - [Step 12: Test Progressive Web App (PWA) & Offline Mode](#step-12-test-progressive-web-app-pwa--offline-mode)
   - [Step 13: Run the Complete Automated Test Suite](#step-13-run-the-complete-automated-test-suite)
 - [4. Quickstart & Local Setup](#quickstart--local-setup)
-- [5. Complete Verification & Test Suite Matrix (285 Tests)](#complete-verification--test-suite-matrix)
+- [5. Complete Verification & Test Suite Matrix (290 Tests)](#complete-verification--test-suite-matrix)
 - [6. Tech Stack & Architecture](#tech-stack--architecture)
 - [7. Project Structure](#project-structure)
 - [8. Author & Academic Acknowledgement](#author--academic-acknowledgement)
@@ -168,6 +169,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **41** | *"Remove 30-day listing auto-expiry (new & existing listings)"* | Removed dynamic 30-day `discovery_cutoff()` / `listing_is_expired()` gating across `products.py`, `auth.py`, `transactions.py`, `transaction_service.py`, and `LISTING_EXPIRY` scans in `reminders.py` (no DB migration needed; applies to all existing listings too). Made `days_remaining` nullable (`None`/`null`), kept 24-hour **Bump to top** (`/bump` & `/renew` alias) and `RENTAL_DUE` reminders, updated `listings/[id]/page.tsx` to display `Active (stays until sold or removed)` with never-disabled offer buttons, and updated 3 backend test modules. | **45 passed, 1 skipped (affected suites; `278` total across `34` modules)** • **Frontend `npm test` 9/9, `tsc` 0 errors, `next build` Clean** • **`ruff` Clean** |
 | **42** | *"Add secure WhatsApp-style voice messages alongside live calling"* | Kept WebRTC calling (`VoiceCallModal`) untouched and added private `voice_notes` table (`0008_voice_notes.py`, applied & verified on live Supabase with RLS & revoked Data API grants), `validate_audio_bytes()` magic-byte checks (`media.py`), authenticated `POST /chat/conversations/{id}/voice` & Range-capable `GET /chat/conversations/{id}/voice/{voice_id}` (`chat.py`), route-level `default-src 'none'; sandbox` CSP preservation (`main.py`), GDPR export/erasure (`auth.py`), offline storage test isolation (`conftest.py`), `VoiceNotePlayer.tsx` (`1×`/`1.5×`/`2×`, scrubber, `preload="metadata"`), and composer mic recorder in `chat/[id]/page.tsx`. Added `test_voice_messages.py` (5 tests) and 1 frontend test (`security.test.cjs`). | **283 Backend Tests across 35 Modules (`281 passed, 2 skipped` locally) + 10 Frontend `npm test` (`10/10` Passed)** • **`alembic 0008 (head)`, `ruff`, `tsc`, `npm audit`, & `next build` Clean** |
 | **43** | *"Encrypt private voice messages at rest with AES-256-GCM"* | Added application-layer `AES-256-GCM` encryption (`voice_crypto.py`) with versioned `PXVN1\x01` envelope (`+34` bytes, no DB migration or frontend changes), `HKDF-SHA256` key derivation from dedicated `VOICE_ENCRYPTION_KEY` (with production entropy checks and `JWT_SECRET` fallback warning in `config.py`/`.env.example`), `(conversation_id, message_id)` AAD binding, fail-closed decrypt (`HTTP 500` `"Unable to decrypt voice message."`) and legacy audio validation in `chat.py`, explicit `cryptography>=50.0.1` in `requirements.txt`, plus DB ciphertext, nonce-uniqueness, AAD, tamper, key-rotation, and max 2 MB round-trip tests in `test_voice_messages.py` (`7` tests). | **285 Backend Tests across 35 Modules (`283 passed, 2 skipped` locally) + 10 Frontend `npm test` (`10/10` Passed)** • **`alembic 0008 (head)`, `ruff`, `tsc`, & `next build` Clean** |
+| **44** | *"Resolve all 14 deep security review & deployment hardening findings"* | Enforced media ownership (`prod_<uid>_...`), cross-reference checks, and logged/retried Supabase deletes (`products.py`); required fresh `amr: recovery` JWT + replay protection (`revoked_sessions`) on `/auth/supabase/reset-password`; cleared `password_hash`, listing coordinates, and recipient notification previews on `DELETE /auth/me` (plus SQLite `NULL` geography shim fixes in `database.py`/`conftest.py`); unsubscribed/removed device push subscriptions on logout (`api.ts`, `notifications.py`, `auth.py`); fixed `/register/send-otp` & `/send-link` anti-enumeration ordering, honest `503` on unconfigured SMS OTP, and `/auth/v1/recover` logging; added `VOICE_ENCRYPTION_OLD_KEYS` + `reencrypt_voice_notes()`, `sb_publishable_*` rejection (`config.py`), `seed_demo.py` `is_prod_env` guard, `migrate_to_postgres.py` Alembic `upgrade head` across all 16 tables, `%`-escaped `alembic/env.py`, and Terraform ECS voice-key secrets. Added 5 backend & 1 frontend regression tests. | **290 Backend Tests across 35 Modules (`288 passed, 2 skipped` locally) + 11 Frontend `npm test` (`11/11` Passed)** • **`alembic 0008 (head)`, `ruff`, `tsc`, `npm audit`, & `next build` Clean** |
 
 ---
 
@@ -408,13 +410,13 @@ npm run dev
 ---
 
 ### Step 13: Run the Complete Automated Test Suite
-Run all 285 automated unit, integration, and security tests across all 35 backend modules:
+Run all 290 automated unit, integration, and security tests across all 35 backend modules:
 ```powershell
 .\venv\Scripts\python.exe -m pytest backend/tests -v
 ```
 **Expected Output**:
 ```
-283 passed, 2 skipped (PG-only) — across 35 Modules (+ 10 frontend npm test)
+288 passed, 2 skipped (PG-only) — across 35 Modules (+ 11 frontend npm test)
 ```
 
 ---
@@ -467,7 +469,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **285 backend tests across 35 test modules** (`283 passed, 2 skipped` locally without a disposable PostgreSQL/PostGIS database) plus **10 frontend tests** (`npm test`: 7 security/UI tests + 3 Mapbox integration tests):
+The project is backed by **290 backend tests across 35 test modules** (`288 passed, 2 skipped` locally without a disposable PostgreSQL/PostGIS database) plus **11 frontend tests** (`npm test`: 8 security/UI tests + 3 Mapbox integration tests):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -504,9 +506,9 @@ The project is backed by **285 backend tests across 35 test modules** (`283 pass
 | 31 | `test_performance_optimizations.py` | 7 | Bounded 15s/128-entry LRU TTL cache (`public_cache.py`), anonymous `/products` & `/campuses` & `/categories` cache/headers, `condition` whitespace & auth-header/cookie isolation, mutation invalidations across `products`/`transactions`/`admin`/`auth`, authenticated isolation, and deferred columns + seller `load_only()` across feed endpoints |
 | 32 | `test_search_indexes_migration.py` | 6 | Alembic `0006` -> `0005` single-head chain, PostgreSQL dialect guards, dynamic `pg_trgm` schema resolution (`extensions` vs default), 4 GIN trigram indexes matching `products.py` `.ilike()` columns, and safe `downgrade()` |
 | 33 | `test_ai_gemini.py` | 6 | Gemini `/v1beta/openai` URL builder, `.env`/settings loading, PNG/WebP MIME detection, XSS escaping & allowlisted `&` category preservation, `503` retry to `gemini-flash-lite-latest`, full `Gemini → OpenRouter → Groq (qwen/qwen3.8-27b)` fallback chain, and key-safe `502` errors |
-| 34 | `test_full_security_audit_fixes.py` | 14 | Migration `0007` schema/RLS hardening, EXIF/metadata stripping (`media.py`), Supabase `anon` vs `service_role` separation, OAuth pre-hijack & GDPR erasure, server-verified `seller_upi_id` & handshake PIN lockout, CSRF/`CORP` exact routes, CIDR `TRUSTED_PROXIES`, WS CSWSH/SDP guards, AI hostname & empty-`choices` guards, `pickup_area` edit/freeze, `ge=0` price bounds, non-ASCII PIN `422`, Supabase password recovery endpoint, saved-search quota |
-| 35 | `test_voice_messages.py` | 7 | Audio container magic-byte validation & spoof rejection (HTML/MKV/WAV), private voice upload/playback/Range `206` & `416` with `default-src 'none'; sandbox` CSP, ACL/IDOR/block/`413`/`429` defenses, GDPR export & erasure, migration `0008` RLS/revoke DDL, plus `AES-256-GCM` ciphertext-at-rest DB checks, unique nonces, AAD binding, tamper/key-rotation rejection, and max 2 MB round-trips |
-| | **Total Tests** | **285** | **35 backend modules (`283 passed, 2 PG-only skipped` locally) + 10 frontend `npm test`** |
+| 34 | `test_full_security_audit_fixes.py` | 18 | Migration `0007` schema/RLS hardening, EXIF/metadata stripping (`media.py`), Supabase `anon`/`sb_publishable_*` vs `service_role` separation, OAuth pre-hijack & full GDPR erasure (`password_hash`, listing coords, recipient notification previews), media ownership & storage delete failure handling, logout push-subscription cleanup, uniform `/register/send-otp` anti-enumeration, fresh `amr: recovery` + single-use replay protection on `/auth/supabase/reset-password`, `/auth/v1/recover` logging, server-verified `seller_upi_id` & handshake PIN lockout, CSRF/`CORP` exact routes, CIDR `TRUSTED_PROXIES`, WS CSWSH/SDP guards, AI hostname & empty-`choices` guards, `pickup_area` edit/freeze, `ge=0` price bounds, non-ASCII PIN `422`, `seed_demo`/`migrate_to_postgres`/Terraform safeguards |
+| 35 | `test_voice_messages.py` | 8 | Audio container magic-byte validation & spoof rejection (HTML/MKV/WAV), private voice upload/playback/Range `206` & `416` with `default-src 'none'; sandbox` CSP, ACL/IDOR/block/`413`/`429` defenses, GDPR export & erasure, migration `0008` RLS/revoke DDL, `AES-256-GCM` ciphertext-at-rest DB checks, unique nonces, AAD binding, tamper rejection, max 2 MB round-trips, plus `VOICE_ENCRYPTION_OLD_KEYS` rotation & `reencrypt_voice_notes()` |
+| | **Total Tests** | **290** | **35 backend modules (`288 passed, 2 PG-only skipped` locally) + 11 frontend `npm test`** |
 
 ---
 
@@ -539,7 +541,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 285 Backend Pytest Tests (35 Modules; 283 pass + 2 PG-only skip locally) + 10 Frontend Tests
+    ├── 290 Backend Pytest Tests (35 Modules; 288 pass + 2 PG-only skip locally) + 11 Frontend Tests
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -563,7 +565,7 @@ productxchange/
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 35 automated pytest modules (285 tests)
+│   ├── tests/                # 35 automated pytest modules (290 tests)
 │   ├── requirements.txt      # Pinned production Python dependencies
 │   ├── requirements-dev.txt  # Dev/test dependencies (pytest, ruff, pip-audit)
 │   └── seed_demo.py          # Demo data generator for local testing

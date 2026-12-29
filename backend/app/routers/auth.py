@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -8,7 +10,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 from urllib.parse import quote, urlparse
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Response, status, Request, UploadFile, File
+from fastapi import APIRouter, Body, Depends, HTTPException, Response, status, Request, UploadFile, File
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -23,12 +25,12 @@ from app.core.media import strip_image_metadata, validate_image_bytes
 from app.core.public_cache import invalidate_public_catalog_cache
 from app.core.security import (
     hash_password, verify_password, create_access_token, get_current_user,
-    get_optional_current_user, revoke_token, _extract_token, oauth2_scheme,
+    get_optional_current_user, revoke_token, _extract_token, _signed_identity, oauth2_scheme,
     SessionIdentity, sanitize_text, is_safe_oauth_avatar_url,
 )
 from app.core.rate_limit import rate_limit_dependency, check_rate_limit, get_client_ip
 
-from app.models.user import User
+from app.models.user import RevokedSession, User
 from app.schemas.auth import (
     EmailLinkRequest, EmailOTPRequest, RegisterRequest, LoginRequest,
     SupabaseTokenRequest, TokenResponse, OTPVerifyRequest, LocationUpdateRequest,
@@ -70,6 +72,75 @@ class SupabaseResetPasswordRequest(BaseModel):
     def check_password_complexity(cls, v: str) -> str:
         from app.core.security import validate_password_strength
         return validate_password_strength(v)
+
+
+class LogoutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    push_endpoint: Optional[str] = Field(default=None, max_length=1024)
+
+
+SUPABASE_RECOVERY_MAX_AGE_SECONDS = 1800  # 30 minutes
+
+
+def is_sms_configured() -> bool:
+    """Return True only when an actual SMS delivery gateway is integrated and configured."""
+    return False
+
+
+def _assert_supabase_recovery_token(access_token: str, sb_user: dict) -> int:
+    """Require a fresh Supabase recovery-authenticated JWT (amr includes method='recovery')."""
+    parts = (access_token or "").split(".")
+    if len(parts) != 3:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A fresh password recovery link is required to reset your password.",
+        )
+    try:
+        payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64).decode("utf-8"))
+        if not isinstance(claims, dict):
+            raise ValueError("Invalid JWT payload")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A fresh password recovery link is required to reset your password.",
+        ) from exc
+
+    expected_sub = sb_user.get("id")
+    if expected_sub and claims.get("sub") != expected_sub:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Recovery token subject mismatch.",
+        )
+
+    now = time.time()
+    raw_exp = claims.get("exp")
+    if isinstance(raw_exp, (int, float)) and raw_exp <= now:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Password recovery link has expired.",
+        )
+
+    amr = claims.get("amr")
+    has_fresh_recovery = False
+    if isinstance(amr, list):
+        for entry in amr:
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("method", "")).lower() != "recovery":
+                continue
+            ts = entry.get("timestamp")
+            if isinstance(ts, (int, float)) and (now - SUPABASE_RECOVERY_MAX_AGE_SECONDS) <= ts <= (now + 60):
+                has_fresh_recovery = True
+                break
+
+    if not has_fresh_recovery:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A fresh password recovery link is required to reset your password.",
+        )
+
+    return int(raw_exp) if isinstance(raw_exp, (int, float)) else int(now) + 3600
 
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -573,10 +644,9 @@ def _verify_supabase_user_token(access_token: str) -> dict:
 def send_register_verification_link(payload: EmailLinkRequest, db: Session = Depends(get_db)):
     clean_email = payload.email.strip().lower()
     generic_msg = "If this email is eligible, a verification link has been sent."
-    existing = db.query(User).filter(func.lower(User.email) == clean_email).first()
-    if existing:
-        return {"message": generic_msg}
 
+    # Run cooldown, rate limit, and configuration checks uniformly BEFORE checking user existence
+    # so registered vs. unregistered emails never diverge via status codes or early-return timing.
     otp_key = f"email_link:{clean_email}"
     _check_otp_cooldown(otp_key)
     _check_rate_limit(otp_key)
@@ -587,6 +657,10 @@ def send_register_verification_link(payload: EmailLinkRequest, db: Session = Dep
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Supabase Auth is not configured on the server.",
         )
+
+    existing = db.query(User).filter(func.lower(User.email) == clean_email).first()
+    if existing:
+        return {"message": generic_msg}
 
     safe_redirect = _get_safe_redirect_url(payload.redirect_to, "/register")
     otp_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/otp?redirect_to={quote(safe_redirect, safe='')}"
@@ -716,10 +790,9 @@ def supabase_oauth_login(payload: SupabaseTokenRequest, response: Response, db: 
 def send_register_email_otp(payload: EmailOTPRequest, db: Session = Depends(get_db)):
     clean_email = payload.email.strip().lower()
     generic_msg = "If this email is eligible, a 6-digit verification code has been sent."
-    existing = db.query(User).filter(func.lower(User.email) == clean_email).first()
-    if existing:
-        return {"message": generic_msg}
 
+    # Run cooldown, rate limit, and service config checks BEFORE looking up the email
+    # to eliminate status-code and cooldown-based account-enumeration oracles.
     otp_key = f"email:{clean_email}"
     _check_otp_cooldown(otp_key)
     _check_rate_limit(otp_key)
@@ -729,6 +802,10 @@ def send_register_email_otp(payload: EmailOTPRequest, db: Session = Depends(get_
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Email verification service is not configured yet. Please contact administrator.",
         )
+
+    existing = db.query(User).filter(func.lower(User.email) == clean_email).first()
+    if existing:
+        return {"message": generic_msg}
 
     otp = f"{secrets.randbelow(1000000):06d}"
     _store_otp(otp_key, otp)
@@ -872,11 +949,26 @@ def issue_ws_ticket(request: Request, user: User = Depends(get_current_user)):
 
 
 @router.post("/logout")
-def logout(request: Request, response: Response, token: Optional[str] = Depends(oauth2_scheme),
-           db: Session = Depends(get_db)):
+def logout(
+    request: Request,
+    response: Response,
+    payload: Optional[LogoutRequest] = Body(default=None),
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
     raw_token = _extract_token(request, token)
     if raw_token:
+        identity = None
+        try:
+            identity = _signed_identity(raw_token)
+        except HTTPException:
+            identity = None
         revoke_token(raw_token, db)
+        if identity is not None:
+            from app.routers.notifications import remove_user_push_subscriptions
+            push_endpoint = payload.push_endpoint.strip() if (payload and payload.push_endpoint) else None
+            remove_user_push_subscriptions(db, identity.user_id, endpoint=push_endpoint)
+            db.commit()
     _clear_auth_cookie(response)
     return {"message": "Logged out successfully"}
 
@@ -906,6 +998,12 @@ def request_otp(
     # Canonicalize phone number for rate-limiting, storage, and binding
     _check_otp_cooldown(clean_phone)  # 60-second cooldown between requests
     _check_rate_limit(clean_phone)    # 5 requests per 10-minute window
+
+    if settings.is_prod_env and not is_sms_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SMS phone verification is not configured on this server. Please verify using your college email.",
+        )
 
     # Cryptographically secure 6-digit OTP
     otp = f"{secrets.randbelow(1000000):06d}"
@@ -1065,7 +1163,8 @@ def upload_avatar(file: UploadFile = File(...), user: User = Depends(get_current
     db.commit()
     if old_avatar_url and old_avatar_url != url:
         from app.routers.products import _delete_storage_file
-        _delete_storage_file(old_avatar_url)
+        if not _delete_storage_file(old_avatar_url, owner_user_id=user.id, db=db, exclude_user_id=user.id):
+            logger.warning("Previous avatar cleanup failed or was retained for user %s", user.id)
     return {"avatar_url": url}
 
 
@@ -1190,10 +1289,11 @@ def export_user_data(user: User = Depends(get_current_user), db: Session = Depen
 @router.delete("/me")
 def delete_account(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """GDPR Compliance: permanently anonymize user account and clean up personal media & PII."""
-    from app.models.message import Message, VoiceNote
-    from app.models.notification import MutedNotification, Notification, PushSubscription, SavedSearch
+    from app.models.message import Conversation, Message, VoiceNote
+    from app.models.notification import MutedNotification, Notification, SavedSearch
     from app.models.product import Product, ProductStatus, SavedProduct
     from app.models.transaction import Transaction, TransactionState
+    from app.routers.notifications import remove_user_push_subscriptions
 
     # Check for active deals
     active_tx = db.query(Transaction).filter(
@@ -1245,6 +1345,9 @@ def delete_account(user: User = Depends(get_current_user), db: Session = Depends
                 pass
         p.status = ProductStatus.REMOVED
         p.pickup_area = None
+        p.latitude = None
+        p.longitude = None
+        p.location = None
         p.image_urls = []
         p.image_angles = None
         p.has_3d = False
@@ -1259,16 +1362,39 @@ def delete_account(user: User = Depends(get_current_user), db: Session = Depends
         m.content = "[Message removed — account deleted]"
         m.image_url = None
 
-    # Remove user-owned preference, alert, watchlist, notification, and push subscription rows
+    # Scrub deleted sender's message previews & caller-name notifications in recipients' inboxes
+    convo_rows = (
+        db.query(Conversation.id)
+        .filter(or_(Conversation.user_a_id == user.id, Conversation.user_b_id == user.id))
+        .all()
+    )
+    convo_links = [f"/chat/{cid}" for (cid,) in convo_rows]
+    if convo_links:
+        recipient_notifs = (
+            db.query(Notification)
+            .filter(
+                Notification.user_id != user.id,
+                Notification.type == "NEW_MESSAGE",
+                Notification.link.in_(convo_links),
+            )
+            .all()
+        )
+        for rn in recipient_notifs:
+            rn.message = "[Message removed — account deleted]"
+            if rn.title and rn.title.startswith("Incoming voice call from "):
+                rn.title = "Incoming voice call"
+
+    # Remove user-owned preference, alert, watchlist, notification, and push subscription rows (DB + cache)
     db.query(SavedSearch).filter_by(user_id=user.id).delete()
     db.query(SavedProduct).filter_by(user_id=user.id).delete()
     db.query(MutedNotification).filter_by(user_id=user.id).delete()
-    db.query(PushSubscription).filter_by(user_id=user.id).delete()
+    remove_user_push_subscriptions(db, user.id)
     db.query(Notification).filter_by(user_id=user.id).delete()
 
-    # Anonymize profile PII and revoke all active sessions
+    # Anonymize profile PII, replace password hash with unusable sentinel, and revoke all active sessions
     user.is_blocked_flag = True
     user.session_version = (user.session_version or 0) + 1
+    user.password_hash = f"!deleted:{secrets.token_hex(32)}"
     user.email = f"deleted_{user.id}_{uuid.uuid4().hex[:6]}@deleted.local"
     user.phone = None
     user.upi_id = None
@@ -1282,8 +1408,16 @@ def delete_account(user: User = Depends(get_current_user), db: Session = Depends
     invalidate_public_catalog_cache()
     if urls_to_delete:
         from app.routers.products import _delete_storage_file
+        failed_deletes = 0
         for media_url in urls_to_delete:
-            _delete_storage_file(media_url)
+            if not _delete_storage_file(media_url, owner_user_id=user.id, db=db, exclude_user_id=user.id):
+                failed_deletes += 1
+        if failed_deletes:
+            logger.warning(
+                "Account %s deleted, but %d media file(s) could not be deleted or were retained.",
+                user.id,
+                failed_deletes,
+            )
     return {"message": "Account successfully closed and data anonymized."}
 
 
@@ -1327,14 +1461,19 @@ def forgot_password(request: Request, payload: ForgotPasswordRequest, db: Sessio
         try:
             safe_redirect = _get_safe_redirect_url(settings.frontend_link("/login?reset=1"), "/login?reset=1")
             recover_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/recover?redirect_to={quote(safe_redirect, safe='')}"
-            httpx.post(
+            recover_resp = httpx.post(
                 recover_url,
                 headers={"apikey": settings.supabase_auth_key, "Content-Type": "application/json"},
                 json={"email": clean_email},
                 timeout=10,
             )
+            if recover_resp.status_code not in (200, 204):
+                logger.warning(
+                    "Supabase password recovery dispatch returned HTTP %s",
+                    recover_resp.status_code,
+                )
         except Exception as exc:
-            logger.debug("Supabase password recovery dispatch skipped: %s", type(exc).__name__)
+            logger.warning("Supabase password recovery dispatch failed: %s", type(exc).__name__)
 
     # Security: Never return reset tokens in HTTP API responses in production environments.
     # Output to automated test runner in development/test only.
@@ -1394,6 +1533,12 @@ def supabase_reset_password(request: Request, payload: SupabaseResetPasswordRequ
         )
 
     sb_user = _verify_supabase_user_token(payload.supabase_access_token)
+    token_exp = _assert_supabase_recovery_token(payload.supabase_access_token, sb_user)
+
+    replay_key = f"sbr:{hashlib.sha256(payload.supabase_access_token.encode('utf-8')).hexdigest()[:48]}"
+    if db.query(RevokedSession.jti).filter(RevokedSession.jti == replay_key).first() is not None:
+        raise HTTPException(status_code=400, detail="This recovery link has already been used.")
+
     clean_email = sb_user["email"].strip().lower()
     user = db.query(User).filter(func.lower(User.email) == clean_email).first()
     if not user:
@@ -1404,9 +1549,14 @@ def supabase_reset_password(request: Request, payload: SupabaseResetPasswordRequ
             detail="Account is suspended. Please contact administrator.",
         )
 
+    db.add(RevokedSession(jti=replay_key, expires_at=max(int(time.time()) + 3600, token_exp)))
     user.password_hash = hash_password(payload.new_password)
     user.session_version = (user.session_version or 0) + 1
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="This recovery link has already been used.") from exc
     return {"message": "Password reset successfully. You may now log in with your new password."}
 
 

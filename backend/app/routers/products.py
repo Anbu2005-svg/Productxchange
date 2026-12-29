@@ -7,7 +7,7 @@ from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, Request, Response
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session, defer, joinedload
+from sqlalchemy.orm import Session, defer, joinedload, load_only
 from sqlalchemy import cast
 from geoalchemy2 import Geography
 from geoalchemy2.functions import ST_MakePoint, ST_SetSRID, ST_Distance, ST_DWithin
@@ -232,6 +232,9 @@ def create_product(payload: ProductCreate, user: User = Depends(get_current_user
             status_code=400,
             detail="Maximum limit of 50 active listings reached. Please complete or remove existing listings.",
         )
+
+    if payload.image_angles:
+        _assert_owned_media_urls(db, user.id, set(payload.image_angles.values()))
 
     product = Product(
         seller_id=user.id,
@@ -567,41 +570,229 @@ _EXT_TO_IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "imag
 MAX_IMAGE_SIZE = 5 * 1024 * 1024  # 5 MB
 VALID_3D_ANGLES = {"front", "right", "back", "left", "top", "bottom"}
 _products_logger = __import__("logging").getLogger("productxchange.products")
+_MEDIA_OWNER_RE = re.compile(r"^(?:avatar|prod)_(\d+)_[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp)$", re.IGNORECASE)
 
 
 def _is_safe_image_url(url: str) -> bool:
     return is_safe_image_url(url)
 
 
-def _delete_storage_file(u: str):
-    """Deletes uploaded media file from local storage or Supabase Storage."""
+def _extract_storage_object_key(u: str) -> Optional[str]:
+    """Return the relative storage filename/key for local /uploads/ or configured Supabase bucket URLs."""
     if not u or not isinstance(u, str):
-        return
+        return None
     if u.startswith("/uploads/"):
-        fname = os.path.basename(u)
-        fpath = os.path.join(settings.LOCAL_STORAGE_DIR, fname)
-        if os.path.isfile(fpath):
-            try:
-                os.remove(fpath)
-            except Exception as exc:
-                _products_logger.debug("Failed to remove local upload %s: %s", fname, type(exc).__name__)
-    elif settings.STORAGE_BACKEND == "supabase" and settings.SUPABASE_URL and settings.supabase_storage_key:
+        fname = u[len("/uploads/"):]
+        if "/" in fname or "\\" in fname or ".." in fname:
+            return None
+        return fname or None
+    if settings.SUPABASE_URL:
+        base_url = settings.SUPABASE_URL.rstrip("/")
+        public_prefix = f"{base_url}/storage/v1/object/public/{settings.SUPABASE_BUCKET}/"
+        if u.startswith(public_prefix):
+            key = u[len(public_prefix):]
+            if not key or ".." in key.split("/"):
+                return None
+            return key
+    return None
+
+
+def _media_owner_id_from_url(u: str) -> Optional[int]:
+    """Extract embedded owner user_id from prefixed media filenames (avatar_<uid>_... / prod_<uid>_...)."""
+    key = _extract_storage_object_key(u)
+    if not key:
+        return None
+    match = _MEDIA_OWNER_RE.match(os.path.basename(key))
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def _extract_product_media_urls(product: Product) -> set[str]:
+    urls: set[str] = set()
+    if product.image_urls:
         try:
-            storage_key = settings.supabase_storage_key
-            base_url = settings.SUPABASE_URL.rstrip("/")
-            public_prefix = f"{base_url}/storage/v1/object/public/{settings.SUPABASE_BUCKET}/"
-            if u.startswith(public_prefix):
-                key = u[len(public_prefix):]
-                del_url = f"{base_url}/storage/v1/object/{settings.SUPABASE_BUCKET}/{key}"
-                headers = {
-                    "Authorization": f"Bearer {storage_key}",
-                    "apikey": storage_key,
-                }
-                import httpx
-                with httpx.Client(timeout=10.0) as client:
-                    client.delete(del_url, headers=headers)
+            raw_list = product.image_urls if isinstance(product.image_urls, list) else json.loads(product.image_urls)
+            if isinstance(raw_list, list):
+                urls.update(u for u in raw_list if isinstance(u, str))
+        except Exception:
+            pass
+    if product.image_angles:
+        try:
+            raw_angles = (
+                json.loads(product.image_angles)
+                if isinstance(product.image_angles, str)
+                else dict(product.image_angles)
+            )
+            if isinstance(raw_angles, dict):
+                urls.update(u for u in raw_angles.values() if isinstance(u, str))
+        except Exception:
+            pass
+    return urls
+
+
+def _is_media_url_referenced(
+    db: Session,
+    url: str,
+    exclude_product_id: Optional[int] = None,
+    exclude_user_id: Optional[int] = None,
+) -> bool:
+    """Return True if any other user avatar, product listing, or chat message still references this media URL."""
+    from app.models.message import Message
+
+    user_q = db.query(User.id).filter(User.avatar_url == url)
+    if exclude_user_id is not None:
+        user_q = user_q.filter(User.id != exclude_user_id)
+    if user_q.first() is not None:
+        return True
+
+    msg_q = db.query(Message.id).filter(Message.image_url == url)
+    if exclude_user_id is not None:
+        msg_q = msg_q.filter(Message.sender_id != exclude_user_id)
+    if msg_q.first() is not None:
+        return True
+
+    prod_q = db.query(Product).options(load_only(Product.id, Product.seller_id, Product.image_urls, Product.image_angles))
+    if exclude_product_id is not None:
+        prod_q = prod_q.filter(Product.id != exclude_product_id)
+    if exclude_user_id is not None:
+        prod_q = prod_q.filter(Product.seller_id != exclude_user_id)
+    for other_product in prod_q.all():
+        if url in _extract_product_media_urls(other_product):
+            return True
+    return False
+
+
+def _assert_owned_media_urls(
+    db: Session,
+    user_id: int,
+    urls: set[str],
+    product: Optional[Product] = None,
+) -> None:
+    """Ensure every referenced media URL belongs to the authenticated user and not another user's assets."""
+    if not urls:
+        return
+
+    for u in urls:
+        embedded_owner = _media_owner_id_from_url(u)
+        if embedded_owner is not None and embedded_owner != user_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot reference media files owned by another user.",
+            )
+
+    owned_urls: set[str] = set()
+    if product is not None:
+        owned_urls.update(_extract_product_media_urls(product))
+
+    user_products = (
+        db.query(Product)
+        .options(load_only(Product.id, Product.image_urls, Product.image_angles))
+        .filter(Product.seller_id == user_id)
+        .all()
+    )
+    for p in user_products:
+        owned_urls.update(_extract_product_media_urls(p))
+
+    owner_user = db.query(User.avatar_url).filter(User.id == user_id).first()
+    if owner_user and owner_user[0]:
+        owned_urls.add(owner_user[0])
+
+    for u in urls:
+        if u not in owned_urls or _is_media_url_referenced(db, u, exclude_user_id=user_id):
+            raise HTTPException(
+                status_code=403,
+                detail="Only images uploaded to your own listings may be attached.",
+            )
+
+
+def _delete_storage_file(
+    u: str,
+    owner_user_id: Optional[int] = None,
+    db: Optional[Session] = None,
+    exclude_product_id: Optional[int] = None,
+    exclude_user_id: Optional[int] = None,
+) -> bool:
+    """Safely delete an uploaded media file after ownership and cross-reference verification.
+
+    Returns True when the file was deleted (or already absent), and False if refused or deletion failed.
+    """
+    if not u or not isinstance(u, str):
+        return False
+
+    if owner_user_id is not None:
+        embedded_owner = _media_owner_id_from_url(u)
+        if embedded_owner is not None and embedded_owner != owner_user_id:
+            _products_logger.warning(
+                "Refused storage deletion for foreign media file (owner=%s, caller=%s)",
+                embedded_owner,
+                owner_user_id,
+            )
+            return False
+
+    if db is not None and _is_media_url_referenced(
+        db,
+        u,
+        exclude_product_id=exclude_product_id,
+        exclude_user_id=exclude_user_id,
+    ):
+        _products_logger.info("Skipped storage deletion for media file still referenced by another record.")
+        return False
+
+    if u.startswith("/uploads/"):
+        key = _extract_storage_object_key(u)
+        if not key:
+            _products_logger.warning("Refused storage deletion for invalid local upload path.")
+            return False
+        base_dir = os.path.abspath(settings.LOCAL_STORAGE_DIR)
+        fpath = os.path.abspath(os.path.join(base_dir, key))
+        if not fpath.startswith(base_dir + os.sep):
+            _products_logger.warning("Refused storage deletion outside LOCAL_STORAGE_DIR.")
+            return False
+        if not os.path.isfile(fpath):
+            return True
+        try:
+            os.remove(fpath)
+            return True
         except Exception as exc:
-            _products_logger.debug("Failed to delete remote storage file: %s", type(exc).__name__)
+            _products_logger.warning("Failed to remove local upload %s: %s", key, type(exc).__name__)
+            return False
+
+    if settings.STORAGE_BACKEND == "supabase" and settings.SUPABASE_URL and settings.supabase_storage_key:
+        key = _extract_storage_object_key(u)
+        if not key:
+            _products_logger.warning("Refused remote storage deletion for unrecognized URL.")
+            return False
+        storage_key = settings.supabase_storage_key
+        base_url = settings.SUPABASE_URL.rstrip("/")
+        del_url = f"{base_url}/storage/v1/object/{settings.SUPABASE_BUCKET}/{key}"
+        headers = {
+            "Authorization": f"Bearer {storage_key}",
+            "apikey": storage_key,
+        }
+        import httpx
+        last_status: Optional[int] = None
+        for attempt in range(2):
+            try:
+                with httpx.Client(timeout=10.0) as client:
+                    resp = client.delete(del_url, headers=headers)
+                if resp.status_code in (200, 204, 404):
+                    return True
+                last_status = resp.status_code
+                if resp.status_code < 500:
+                    break
+            except Exception as exc:
+                if attempt == 1:
+                    _products_logger.warning(
+                        "Failed to delete remote storage file %s: %s", key, type(exc).__name__
+                    )
+                    return False
+        _products_logger.warning(
+            "Remote storage deletion failed for %s (status=%s)", key, last_status
+        )
+        return False
+
+    return False
 
 
 def _validate_image_bytes(data: bytes, ext: str) -> bool:
@@ -719,7 +910,11 @@ def update_product(product_id: int, payload: ProductUpdate, user: User = Depends
                 detail="Cannot edit listing details while there are active negotiations. Cancel or complete open deals first.",
             )
 
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    update_data = payload.model_dump(exclude_unset=True)
+    if update_data.get("image_angles"):
+        _assert_owned_media_urls(db, user.id, set(update_data["image_angles"].values()), product=product)
+
+    for field, value in update_data.items():
         if field == "image_angles":
             setattr(product, field, json.dumps(value) if value is not None else None)
         else:
@@ -767,26 +962,23 @@ def delete_product(product_id: int, user: User = Depends(get_current_user), db: 
     product.status = ProductStatus.REMOVED
 
     # Clean up all storage image files (both image_urls and 3D image_angles) associated with this listing
-    urls_to_clean: set[str] = set()
-    if product.image_urls:
-        try:
-            urls = product.image_urls if isinstance(product.image_urls, list) else json.loads(product.image_urls)
-            urls_to_clean.update(u for u in urls if isinstance(u, str))
-        except Exception as exc:
-            _products_logger.debug("Failed to parse listing image_urls for cleanup: %s", type(exc).__name__)
-    if product.image_angles:
-        try:
-            angles = json.loads(product.image_angles) if isinstance(product.image_angles, str) else dict(product.image_angles)
-            if isinstance(angles, dict):
-                urls_to_clean.update(u for u in angles.values() if isinstance(u, str))
-        except Exception as exc:
-            _products_logger.debug("Failed to parse listing image_angles for cleanup: %s", type(exc).__name__)
-
-    for u in urls_to_clean:
-        _delete_storage_file(u)
-
+    urls_to_clean = _extract_product_media_urls(product)
+    product.image_urls = []
+    product.image_angles = None
+    product.has_3d = False
     db.commit()
     invalidate_public_catalog_cache()
+
+    failed_deletes = 0
+    for u in urls_to_clean:
+        if not _delete_storage_file(u, owner_user_id=user.id, db=db, exclude_product_id=product.id):
+            failed_deletes += 1
+    if failed_deletes:
+        _products_logger.warning(
+            "Listing %s removed, but %d media file(s) could not be deleted or were retained.",
+            product.id,
+            failed_deletes,
+        )
     return {"message": "Listing removed"}
 
 
@@ -936,7 +1128,7 @@ def upload_image(
     # Strip EXIF GPS / camera serial / text metadata server-side to protect seller location privacy
     content = strip_image_metadata(content, ext)
 
-    key = f"{uuid.uuid4().hex}{ext}"
+    key = f"prod_{user.id}_{uuid.uuid4().hex}{ext}"
 
     storage_key = settings.supabase_storage_key
     if settings.STORAGE_BACKEND == "supabase" and settings.SUPABASE_URL and storage_key:
@@ -1030,6 +1222,7 @@ def convert_to_3d(
             if not _is_safe_image_url(v_str):
                 raise HTTPException(status_code=400, detail=f"Invalid or untrusted image URL for angle '{k_clean}'")
             sanitized_angles[k_clean] = v_str
+        _assert_owned_media_urls(db, user.id, set(sanitized_angles.values()), product=product)
         angles = sanitized_angles
     elif product.image_angles:
         try:

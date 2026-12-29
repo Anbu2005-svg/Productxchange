@@ -87,12 +87,34 @@ export function removeToken() {
 }
 
 export async function logout() {
-  const response = await fetch(`${API_BASE}/auth/logout`, {
+  let pushEndpoint: string | undefined;
+  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+    try {
+      const reg = await Promise.race([
+        navigator.serviceWorker.getRegistration(),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1000)),
+      ]);
+      const sub = await reg?.pushManager?.getSubscription();
+      if (sub) {
+        pushEndpoint = sub.endpoint;
+        await sub.unsubscribe().catch(() => {});
+      }
+    } catch {}
+  }
+
+  const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+  const init: RequestInit = {
     method: "POST",
-    headers: { "X-Requested-With": "XMLHttpRequest" },
+    headers,
     credentials: "include",
     keepalive: true,
-  });
+  };
+  if (pushEndpoint) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify({ push_endpoint: pushEndpoint });
+  }
+
+  const response = await fetch(`${API_BASE}/auth/logout`, init);
   if (!response.ok) throw new Error("Sign-out could not be confirmed");
   removeToken();
 }

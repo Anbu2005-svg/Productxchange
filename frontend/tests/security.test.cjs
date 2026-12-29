@@ -50,6 +50,46 @@ test("browser requests use first-party cookies and erase legacy tokens", async (
   await assert.rejects(client.logout(), /Sign-out/);
 });
 
+test("logout unsubscribes active browser push subscription and forwards push_endpoint", async () => {
+  let unsubscribed = false;
+  const calls = [];
+  const endpoint = "https://fcm.googleapis.com/fcm/send/shared-device-sub";
+  const context = {
+    exports: {},
+    process: { env: { NEXT_PUBLIC_API_BASE: "https://api.example.org" } },
+    window: { location: new URL("https://market.example.com") },
+    document: { cookie: "" },
+    localStorage: { removeItem() {}, get length() { return 0; }, key() { return null; } },
+    navigator: {
+      serviceWorker: {
+        getRegistration: async () => ({
+          pushManager: {
+            getSubscription: async () => ({
+              endpoint,
+              unsubscribe: async () => { unsubscribed = true; return true; },
+            }),
+          },
+        }),
+      },
+    },
+    setTimeout,
+    fetch: async (url, options) => {
+      calls.push({ url, options });
+      return new Response(JSON.stringify({ message: "Logged out successfully" }), { status: 200 });
+    },
+    URL,
+  };
+  const js = ts.transpileModule(source("src/lib/api.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  vm.runInNewContext(js.outputText, context);
+  await context.exports.logout();
+  assert.equal(unsubscribed, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/auth/logout");
+  assert.deepEqual(JSON.parse(calls[0].options.body), { push_endpoint: endpoint });
+});
+
 test("resolveImageUrl blocks arbitrary relative routes, S3 wildcards, and logout scrubs shared-device state", () => {
   const stored = new Map([
     ["px_auth_token", "old"],

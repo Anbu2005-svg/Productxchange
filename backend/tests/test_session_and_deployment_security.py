@@ -25,7 +25,7 @@ def test_verification_only_relaxed_in_explicit_dev_modes(client, monkeypatch, na
     result = client.post("/auth/forgot-password", json={"email": user_a.email})
     assert result.status_code == 200 and "dev_reset_token" not in result.json()
     result = client.post("/auth/otp/request?phone=9876543210", headers=auth_headers_a)
-    assert result.status_code == 200 and "dev_otp" not in result.json()
+    assert result.status_code == 503 and "dev_otp" not in result.json()
     assert "Verification code for" not in capsys.readouterr().out
 
 

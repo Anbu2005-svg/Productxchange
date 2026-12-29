@@ -24,16 +24,17 @@ from sqlalchemy.orm import sessionmaker
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app.core.config import settings
-from app.core.database import Base
-from app.models.user import User
-from app.models.product import Product
+from app.core.voice_crypto import encrypt_voice_bytes, is_encrypted_voice_bytes
+from app.models.user import RevokedSession, User
+from app.models.product import Product, SavedProduct
 from app.models.transaction import Transaction, Offer
-from app.models.message import Conversation, Message
+from app.models.message import Conversation, Message, VoiceNote
 from app.models.review import Review
 from app.models.report import Report, Block
-from app.models.notification import Notification
+from app.models.notification import MutedNotification, Notification, PushSubscription, SavedSearch
 
-SQLITE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "productxchange.db")
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+SQLITE_PATH = os.path.join(BACKEND_DIR, "productxchange.db")
 
 
 def normalize_postgres_url(url: str) -> str:
@@ -42,10 +43,53 @@ def normalize_postgres_url(url: str) -> str:
         url = url.replace("postgres://", "postgresql+psycopg2://", 1)
     elif url.startswith("postgresql://") and not url.startswith("postgresql+"):
         url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
-    if ("supabase" in url or "neon.tech" in url) and "sslmode=" not in url:
+    if ("supabase" in url or "neon.tech" in url or "rds.amazonaws.com" in url) and "sslmode=" not in url:
         delimiter = "&" if "?" in url else "?"
         url = f"{url}{delimiter}sslmode=require"
     return url
+
+
+def run_alembic_migrations(target_url: str) -> None:
+    """Apply all Alembic migrations (0001 -> head) including RLS, grants, constraints, and indexes."""
+    from alembic import command
+    from alembic.config import Config
+
+    alembic_ini = os.path.join(BACKEND_DIR, "alembic.ini")
+    alembic_cfg = Config(alembic_ini)
+    alembic_cfg.set_main_option("script_location", os.path.join(BACKEND_DIR, "alembic"))
+
+    prev_settings_url = settings.DATABASE_URL
+    prev_env_url = os.environ.get("DATABASE_URL")
+    try:
+        settings.DATABASE_URL = target_url
+        os.environ["DATABASE_URL"] = target_url
+        command.upgrade(alembic_cfg, "head")
+    finally:
+        settings.DATABASE_URL = prev_settings_url
+        if prev_env_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prev_env_url
+
+
+MIGRATION_MODELS = [
+    (User, "users", True),
+    (RevokedSession, "revoked_sessions", False),
+    (Product, "products", True),
+    (SavedProduct, "saved_products", True),
+    (SavedSearch, "saved_searches", True),
+    (MutedNotification, "muted_notifications", False),
+    (PushSubscription, "push_subscriptions", True),
+    (Transaction, "transactions", True),
+    (Offer, "offers", True),
+    (Conversation, "conversations", True),
+    (Message, "messages", True),
+    (VoiceNote, "voice_notes", True),
+    (Review, "reviews", True),
+    (Report, "reports", True),
+    (Block, "blocks", True),
+    (Notification, "notifications", True),
+]
 
 
 def migrate(target_url: str):
@@ -88,43 +132,32 @@ def migrate(target_url: str):
             except Exception as e:
                 print(f"      Extension '{ext}': Skipped (optional or unsupported by host).")
 
-    # 3. Create all tables
-    print("\n[3/5] Creating database tables...")
+    # 3. Apply Alembic migrations (ensures RLS, revoked grants, constraints, and indexes are created)
+    print("\n[3/5] Applying Alembic security & schema migrations (upgrade head)...")
     try:
-        Base.metadata.create_all(bind=pg_engine)
+        run_alembic_migrations(target_url)
         inspector = inspect(pg_engine)
         tables = inspector.get_table_names()
-        print(f"      {len(tables)} tables ready: {', '.join(tables)}")
+        print(f"      {len(tables)} tables ready at Alembic head: {', '.join(sorted(tables))}")
     except Exception as e:
-        print(f"\n❌ ERROR creating tables: {e}")
+        print(f"\n❌ ERROR running Alembic migrations: {e}")
         sys.exit(1)
 
     # 4. Migrate data from local SQLite if file exists
     if os.path.exists(SQLITE_PATH):
         print(f"\n[4/5] Migrating local data from SQLite ({SQLITE_PATH})...")
         sqlite_engine = create_engine(f"sqlite:///{SQLITE_PATH}")
+        sqlite_tables = set(inspect(sqlite_engine).get_table_names())
         SQLiteSession = sessionmaker(bind=sqlite_engine)
         PGSession = sessionmaker(bind=pg_engine)
 
         sq_db = SQLiteSession()
         pg_db = PGSession()
 
-        # Models in dependency order
-        models_to_copy = [
-            (User, "users"),
-            (Product, "products"),
-            (Transaction, "transactions"),
-            (Offer, "offers"),
-            (Conversation, "conversations"),
-            (Message, "messages"),
-            (Review, "reviews"),
-            (Report, "reports"),
-            (Block, "blocks"),
-            (Notification, "notifications"),
-        ]
-
         try:
-            for model_cls, table_name in models_to_copy:
+            for model_cls, table_name, _ in MIGRATION_MODELS:
+                if table_name not in sqlite_tables:
+                    continue
                 records = sq_db.query(model_cls).all()
                 if not records:
                     continue
@@ -135,7 +168,13 @@ def migrate(target_url: str):
                     continue
 
                 for record in records:
-                    # Detach from SQLite session and merge into PG
+                    # Detach from SQLite session and merge into PG; encrypt legacy plaintext voice notes in transit
+                    if model_cls is VoiceNote and record.audio_bytes and not is_encrypted_voice_bytes(bytes(record.audio_bytes)):
+                        record.audio_bytes = encrypt_voice_bytes(
+                            bytes(record.audio_bytes),
+                            record.conversation_id,
+                            record.message_id,
+                        )
                     sq_db.expunge(record)
                     pg_db.merge(record)
 
@@ -145,7 +184,9 @@ def migrate(target_url: str):
             # 5. Reset PostgreSQL auto-increment sequences
             print("\n[5/5] Synchronizing PostgreSQL auto-increment sequences...")
             with pg_engine.connect() as conn:
-                for _, table_name in models_to_copy:
+                for _, table_name, has_serial_id in MIGRATION_MODELS:
+                    if not has_serial_id:
+                        continue
                     try:
                         seq_sql = f"""
                         SELECT setval(

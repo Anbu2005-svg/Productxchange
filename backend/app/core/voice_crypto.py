@@ -22,24 +22,48 @@ _NONCE_LEN = 12
 _TAG_LEN = 16
 _MIN_ENVELOPE_LEN = len(VOICE_ENVELOPE_PREFIX) + _NONCE_LEN + _TAG_LEN
 _HKDF_SALT = b"productxchange-voice-encryption-salt-v1"
+_PRIMARY_HKDF_INFO = b"px-voice-note-aes256gcm-v1"
+_FALLBACK_HKDF_INFO = b"px-voice-note-jwt-fallback-aes256gcm-v1"
 
 
-def _derive_voice_key() -> bytes:
-    """Derive a 256-bit AES key via HKDF-SHA256 from VOICE_ENCRYPTION_KEY (or domain-separated JWT_SECRET fallback)."""
-    dedicated = (settings.VOICE_ENCRYPTION_KEY or "").strip()
-    if dedicated:
-        raw_secret = dedicated.encode("utf-8")
-        info = b"px-voice-note-aes256gcm-v1"
-    else:
-        raw_secret = settings.JWT_SECRET.encode("utf-8")
-        info = b"px-voice-note-jwt-fallback-aes256gcm-v1"
+def _derive_key_material(raw_secret: str, info: bytes) -> bytes:
     hkdf = HKDF(
         algorithm=hashes.SHA256(),
         length=32,
         salt=_HKDF_SALT,
         info=info,
     )
-    return hkdf.derive(raw_secret)
+    return hkdf.derive(raw_secret.encode("utf-8"))
+
+
+def _derive_voice_key() -> bytes:
+    """Derive a 256-bit AES key via HKDF-SHA256 from VOICE_ENCRYPTION_KEY (or domain-separated JWT_SECRET fallback)."""
+    dedicated = (settings.VOICE_ENCRYPTION_KEY or "").strip()
+    if dedicated:
+        return _derive_key_material(dedicated, _PRIMARY_HKDF_INFO)
+    return _derive_key_material(settings.JWT_SECRET, _FALLBACK_HKDF_INFO)
+
+
+def _normalize_old_keys() -> list[str]:
+    raw = settings.VOICE_ENCRYPTION_OLD_KEYS
+    if isinstance(raw, str):
+        return [k.strip() for k in raw.split(",") if k.strip()]
+    if isinstance(raw, (list, tuple)):
+        return [str(k).strip() for k in raw if str(k).strip()]
+    return []
+
+
+def _iter_decryption_keys() -> list[bytes]:
+    """Return active encryption key first, followed by any configured previous rotation keys."""
+    keys: list[bytes] = [_derive_voice_key()]
+    for old_secret in _normalize_old_keys():
+        # Try both primary and JWT-fallback HKDF contexts so rotating either a dedicated key
+        # or migrating from the legacy JWT_SECRET fallback works transparently.
+        for info in (_PRIMARY_HKDF_INFO, _FALLBACK_HKDF_INFO):
+            derived = _derive_key_material(old_secret, info)
+            if derived not in keys:
+                keys.append(derived)
+    return keys
 
 
 def _build_aad(conversation_id: int, message_id: int) -> bytes:
@@ -77,14 +101,45 @@ def decrypt_voice_bytes(
         offset = len(VOICE_ENVELOPE_PREFIX)
         nonce = stored[offset : offset + _NONCE_LEN]
         ciphertext = stored[offset + _NONCE_LEN :]
-        aesgcm = AESGCM(_derive_voice_key())
         aad = _build_aad(conversation_id, message_id)
-        try:
-            return aesgcm.decrypt(nonce, ciphertext, aad)
-        except InvalidTag as exc:
-            raise ValueError("Voice message authentication failed") from exc
+        for key in _iter_decryption_keys():
+            try:
+                return AESGCM(key).decrypt(nonce, ciphertext, aad)
+            except InvalidTag:
+                continue
+        raise ValueError("Voice message authentication failed")
 
     # Backwards-compatibility guard for any legacy unencrypted clip: still require genuine allowlisted audio bytes
     if validate_audio_bytes(stored, expected_mime) != expected_mime:
         raise ValueError("Legacy voice payload failed content validation")
     return stored
+
+
+def reencrypt_voice_notes(db) -> int:
+    """Encrypt any legacy plaintext voice notes and re-encrypt clips using rotated old keys under the active key."""
+    from app.models.message import VoiceNote
+
+    active_key = _derive_voice_key()
+    updated = 0
+    rows = db.query(VoiceNote).all()
+    for vn in rows:
+        raw = bytes(vn.audio_bytes or b"")
+        if not raw:
+            continue
+        needs_reencrypt = not is_encrypted_voice_bytes(raw)
+        if not needs_reencrypt:
+            offset = len(VOICE_ENVELOPE_PREFIX)
+            nonce = raw[offset : offset + _NONCE_LEN]
+            ciphertext = raw[offset + _NONCE_LEN :]
+            aad = _build_aad(vn.conversation_id, vn.message_id)
+            try:
+                AESGCM(active_key).decrypt(nonce, ciphertext, aad)
+            except InvalidTag:
+                needs_reencrypt = True
+        if needs_reencrypt:
+            plaintext = decrypt_voice_bytes(raw, vn.conversation_id, vn.message_id, vn.content_type)
+            vn.audio_bytes = encrypt_voice_bytes(plaintext, vn.conversation_id, vn.message_id)
+            updated += 1
+    if updated:
+        db.commit()
+    return updated

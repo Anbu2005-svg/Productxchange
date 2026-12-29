@@ -17,17 +17,27 @@ _INSECURE_JWT_SECRETS = {
 }
 
 
-def is_supabase_anon_key(key: str) -> bool:
-    """Detect whether a Supabase JWT carries the public `anon` role."""
-    if not key or key.count(".") != 2:
+def is_supabase_public_key(key: str) -> bool:
+    """Detect whether a Supabase API key is a public client key (legacy JWT `anon` or modern `sb_publishable_*`)."""
+    cleaned = (key or "").strip()
+    if not cleaned:
+        return False
+    if cleaned.lower().startswith("sb_publishable_"):
+        return True
+    if cleaned.count(".") != 2:
         return False
     try:
-        payload_b64 = key.split(".")[1]
+        payload_b64 = cleaned.split(".")[1]
         padded = payload_b64 + "=" * (-len(payload_b64) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
         return str(payload.get("role", "")).lower() == "anon"
     except Exception:
         return False
+
+
+def is_supabase_anon_key(key: str) -> bool:
+    """Backwards-compatible alias detecting legacy `anon` JWTs and modern `sb_publishable_*` public keys."""
+    return is_supabase_public_key(key)
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 DEFAULT_SQLITE_PATH = os.path.join(BACKEND_DIR, "productxchange.db").replace("\\", "/")
@@ -76,7 +86,22 @@ class Settings(BaseSettings):
     JWT_SECRET: str = "CHANGE_ME_IN_PRODUCTION"
     HANDSHAKE_SECRET: str = ""
     VOICE_ENCRYPTION_KEY: str = ""
+    VOICE_ENCRYPTION_OLD_KEYS: Union[list[str], str] = []
     JWT_ALGORITHM: str = "HS256"
+
+    @field_validator("VOICE_ENCRYPTION_OLD_KEYS", mode="before")
+    @classmethod
+    def parse_voice_encryption_old_keys(cls, v):
+        if isinstance(v, list):
+            return [str(k).strip() for k in v if str(k).strip()]
+        if not v or not isinstance(v, str) or not v.strip():
+            return []
+        s = v.strip()
+        if s.startswith("["):
+            parsed = json.loads(s)
+            if isinstance(parsed, list):
+                return [str(k).strip() for k in parsed if str(k).strip()]
+        return [k.strip() for k in s.split(",") if k.strip()]
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
     AUTH_COOKIE_SAMESITE: str = "lax"  # First-party /api proxy uses Lax; override to "none" only for deliberate cross-site deployments
     TRUSTED_PROXIES: Union[list[str], str] = ["127.0.0.1", "::1", "localhost", "testclient"]
@@ -159,13 +184,15 @@ if settings.STORAGE_BACKEND == "supabase" and not (settings.SUPABASE_URL and set
         raise ValueError("CRITICAL CONFIG ERROR: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_KEY) are required in production when STORAGE_BACKEND='supabase'.")
     settings.STORAGE_BACKEND = "local"
 
-if settings.STORAGE_BACKEND == "supabase" and is_supabase_anon_key(settings.supabase_storage_key):
+if settings.STORAGE_BACKEND == "supabase" and is_supabase_public_key(settings.supabase_storage_key):
     if settings.is_prod_env:
         raise ValueError(
-            "CRITICAL SECURITY ERROR: Supabase Storage backend must use SUPABASE_SERVICE_ROLE_KEY (not the public anon key) in production."
+            "CRITICAL SECURITY ERROR: Supabase Storage backend must use SUPABASE_SERVICE_ROLE_KEY "
+            "(not a public anon or sb_publishable_ key) in production."
         )
     _config_logger.warning(
-        "SECURITY WARNING: SUPABASE_KEY appears to be a public anon key. Configure SUPABASE_SERVICE_ROLE_KEY for server-side Storage writes/deletes and restrict bucket RLS."
+        "SECURITY WARNING: Storage key appears to be a public Supabase key (anon or sb_publishable_). "
+        "Configure SUPABASE_SERVICE_ROLE_KEY for server-side Storage writes/deletes and restrict bucket RLS."
     )
 
 # Security check: fail-fast if default/weak JWT secret is used outside local development/tests

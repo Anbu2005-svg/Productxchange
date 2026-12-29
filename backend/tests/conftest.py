@@ -95,14 +95,14 @@ engine = sa.create_engine("sqlite://", connect_args={"check_same_thread": False}
 def register_sqlite_functions(dbapi_connection, connection_record):
     dbapi_connection.create_function("CreateSpatialIndex", 2, lambda a, b: 1)
     dbapi_connection.create_function("InitSpatialMetaData", 0, lambda: 1)
-    dbapi_connection.create_function("AsBinary", 1, lambda a: a.encode("utf-8") if isinstance(a, str) else (a or b""))
-    dbapi_connection.create_function("GeomFromWKB", 1, lambda a: a.decode("utf-8") if isinstance(a, bytes) else (a or ""))
+    dbapi_connection.create_function("AsBinary", 1, lambda a: None if a is None else (a.encode("utf-8") if isinstance(a, str) else a))
+    dbapi_connection.create_function("GeomFromWKB", 1, lambda a: None if a is None else (a.decode("utf-8") if isinstance(a, bytes) else a))
     dbapi_connection.create_function("GeomFromText", 1, lambda a: a)
     dbapi_connection.create_function("ST_GeogFromText", 1, lambda a: a)
     dbapi_connection.create_function("ST_GeomFromText", 1, lambda a: a)
     dbapi_connection.create_function("ST_GeogFromWKB", 1, lambda a: a)
-    dbapi_connection.create_function("ST_AsBinary", 1, lambda a: a.encode("utf-8") if isinstance(a, str) else (a or b""))
-    dbapi_connection.create_function("ST_AsText", 1, lambda a: a if isinstance(a, str) else (a.decode("utf-8", "ignore") if isinstance(a, bytes) else str(a)))
+    dbapi_connection.create_function("ST_AsBinary", 1, lambda a: None if a is None else (a.encode("utf-8") if isinstance(a, str) else a))
+    dbapi_connection.create_function("ST_AsText", 1, lambda a: None if a is None else (a if isinstance(a, str) else (a.decode("utf-8", "ignore") if isinstance(a, bytes) else str(a))))
     dbapi_connection.create_function("ST_SetSRID", 2, lambda a, b: a)
     dbapi_connection.create_function("ST_MakePoint", 2, lambda lng, lat: f"{lng}:{lat}")
     dbapi_connection.create_function(

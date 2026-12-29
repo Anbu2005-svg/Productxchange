@@ -1,8 +1,10 @@
 """Regression test suite verifying all 18 full-project security audit remediations."""
 
+import base64
 import importlib.util
 import io
 import json
+import os
 import struct
 from pathlib import Path
 from types import SimpleNamespace
@@ -564,34 +566,87 @@ def test_exact_private_routes_corp_and_non_ascii_handshake_pin(
     assert res_bad.status_code == 422
 
 
+def _fake_supabase_jwt(claims: dict) -> str:
+    header = base64.urlsafe_b64encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode()).decode().rstrip("=")
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"{header}.{body}.fakesignature1234567890"
+
+
 def test_supabase_reset_password_and_oauth_integrity_error_and_vision_guards(
     client, db, user_a, monkeypatch
 ):
+    import time
     from app.ai import vision
 
-    # Supabase recovery endpoint updates password and bumps session_version
-    old_hash = user_a.password_hash
-    old_ver = user_a.session_version or 0
+    # Supabase recovery endpoint rejects non-JWT, non-recovery (OAuth), and stale recovery tokens
+    now = int(time.time())
+    sb_sub = "sb-user-uuid-123"
     monkeypatch.setattr(
         "app.routers.auth._verify_supabase_user_token",
-        lambda tok: {"email": user_a.email, "email_confirmed_at": "2026-01-01T00:00:00Z"},
+        lambda tok: {"id": sb_sub, "email": user_a.email, "email_confirmed_at": "2026-01-01T00:00:00Z"},
     )
+    assert (
+        client.post(
+            "/auth/supabase/reset-password",
+            json={"supabase_access_token": "x" * 32, "new_password": "NewStrongPassword!1"},
+        ).status_code
+        == 403
+    )
+    oauth_tok = _fake_supabase_jwt(
+        {"sub": sb_sub, "exp": now + 3600, "amr": [{"method": "oauth", "timestamp": now}]}
+    )
+    assert (
+        client.post(
+            "/auth/supabase/reset-password",
+            json={"supabase_access_token": oauth_tok, "new_password": "NewStrongPassword!1"},
+        ).status_code
+        == 403
+    )
+    stale_recovery_tok = _fake_supabase_jwt(
+        {"sub": sb_sub, "exp": now + 3600, "amr": [{"method": "recovery", "timestamp": now - 7200}]}
+    )
+    assert (
+        client.post(
+            "/auth/supabase/reset-password",
+            json={"supabase_access_token": stale_recovery_tok, "new_password": "NewStrongPassword!1"},
+        ).status_code
+        == 403
+    )
+
+    # Fresh recovery JWT succeeds, bumps session_version, and cannot be replayed
+    fresh_recovery_tok = _fake_supabase_jwt(
+        {"sub": sb_sub, "exp": now + 3600, "amr": [{"method": "recovery", "timestamp": now}]}
+    )
+    old_hash = user_a.password_hash
+    old_ver = user_a.session_version or 0
     res = client.post(
         "/auth/supabase/reset-password",
-        json={"supabase_access_token": "x" * 32, "new_password": "NewStrongPassword!1"},
+        json={"supabase_access_token": fresh_recovery_tok, "new_password": "NewStrongPassword!1"},
     )
     assert res.status_code == 200
     db.refresh(user_a)
     assert user_a.password_hash != old_hash
     assert user_a.session_version == old_ver + 1
 
-    # Blocked user rejected on supabase reset-password
-    user_a.is_blocked_flag = True
-    db.commit()
+    # Single-use replay rejected
     assert (
         client.post(
             "/auth/supabase/reset-password",
-            json={"supabase_access_token": "x" * 32, "new_password": "AnotherStrongPassword!2"},
+            json={"supabase_access_token": fresh_recovery_tok, "new_password": "AnotherStrongPassword!2"},
+        ).status_code
+        == 400
+    )
+
+    # Blocked user rejected even with a fresh recovery token
+    user_a.is_blocked_flag = True
+    db.commit()
+    fresh_recovery_tok2 = _fake_supabase_jwt(
+        {"sub": sb_sub, "exp": now + 3600, "amr": [{"method": "recovery", "timestamp": now - 5}]}
+    )
+    assert (
+        client.post(
+            "/auth/supabase/reset-password",
+            json={"supabase_access_token": fresh_recovery_tok2, "new_password": "AnotherStrongPassword!2"},
         ).status_code
         == 403
     )
@@ -611,3 +666,304 @@ def test_supabase_reset_password_and_oauth_integrity_error_and_vision_guards(
     vision.post_chat_completion("https://evil.example/openrouter.ai/v1", "k", "m", [])
     assert "HTTP-Referer" not in captured["headers"]
     assert "models" not in captured["json"]
+
+
+def test_media_ownership_and_storage_delete_failure_handling(
+    client, db, user_a, user_b, auth_headers_a, auth_headers_b, tmp_path, monkeypatch, caplog
+):
+    import logging
+    from app.routers import products as products_router
+
+    monkeypatch.setattr(settings, "STORAGE_BACKEND", "local")
+    monkeypatch.setattr(settings, "LOCAL_STORAGE_DIR", str(tmp_path))
+
+    # User A creates a listing and uploads a real PNG photo
+    p_a = client.post(
+        "/products",
+        headers=auth_headers_a,
+        json={
+            "title": "Victim Textbook",
+            "category": "Textbooks & Study Material",
+            "transaction_type": "BUY",
+            "price": 300,
+            "latitude": 12.97,
+            "longitude": 77.59,
+        },
+    ).json()
+    tiny_png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00"
+        b"\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    up = client.post(
+        f"/products/{p_a['id']}/images?angle=front",
+        headers=auth_headers_a,
+        files={"file": ("front.png", tiny_png, "image/png")},
+    )
+    assert up.status_code == 200
+    victim_url = up.json()["url"]
+    assert victim_url.startswith(f"/uploads/prod_{user_a.id}_")
+    victim_file = tmp_path / os.path.basename(victim_url)
+    assert victim_file.is_file()
+
+    # User B cannot attach User A's image URL on create, update, or 3d-convert
+    r_create = client.post(
+        "/products",
+        headers=auth_headers_b,
+        json={
+            "title": "Attacker Clone",
+            "category": "Other",
+            "transaction_type": "BUY",
+            "price": 100,
+            "latitude": 12.97,
+            "longitude": 77.59,
+            "image_angles": {"front": victim_url},
+        },
+    )
+    assert r_create.status_code == 403
+
+    p_b = client.post(
+        "/products",
+        headers=auth_headers_b,
+        json={
+            "title": "Attacker Own Item",
+            "category": "Other",
+            "transaction_type": "BUY",
+            "price": 100,
+            "latitude": 12.97,
+            "longitude": 77.59,
+        },
+    ).json()
+    assert (
+        client.patch(
+            f"/products/{p_b['id']}",
+            headers=auth_headers_b,
+            json={"image_angles": {"front": victim_url}},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/products/{p_b['id']}/3d-convert",
+            headers=auth_headers_b,
+            json={"angles": {"front": victim_url, "back": victim_url}},
+        ).status_code
+        == 403
+    )
+
+    # Even direct deletion helper refuses foreign owner or shared references
+    assert products_router._delete_storage_file(victim_url, owner_user_id=user_b.id, db=db) is False
+    assert victim_file.is_file()
+    assert (
+        products_router._delete_storage_file(
+            victim_url, owner_user_id=user_a.id, db=db, exclude_product_id=p_b["id"]
+        )
+        is False
+    )
+    assert victim_file.is_file()
+
+    # Supabase storage deletion failure logs WARNING and returns False (no silent swallow)
+    monkeypatch.setattr(settings, "STORAGE_BACKEND", "supabase")
+    monkeypatch.setattr(settings, "SUPABASE_URL", "https://proj.supabase.co")
+    monkeypatch.setattr(settings, "SUPABASE_BUCKET", "products")
+    monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "sb_secret_test_service_key_1234567890")
+    remote_url = f"https://proj.supabase.co/storage/v1/object/public/products/prod_{user_a.id}_abc.png"
+
+    class FakeClientFail:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def delete(self, url, headers=None):
+            return SimpleNamespace(status_code=500)
+
+    monkeypatch.setattr("httpx.Client", FakeClientFail)
+    with caplog.at_level(logging.WARNING, logger="productxchange.products"):
+        assert products_router._delete_storage_file(remote_url, owner_user_id=user_a.id) is False
+    assert any("failed" in rec.message.lower() for rec in caplog.records)
+
+
+def test_account_deletion_scrubs_password_coords_and_recipient_previews(
+    client, db, user_a, user_b, auth_headers_a, auth_headers_b
+):
+    from app.core.security import verify_password
+    from app.models.notification import Notification
+    from app.models.product import Product
+
+    # User A creates a listing with coordinates and sends a private chat message to User B
+    prod_res = client.post(
+        "/products",
+        headers=auth_headers_a,
+        json={
+            "title": "Dorm Desk Lamp",
+            "category": "Hostel & Room Essentials",
+            "transaction_type": "BUY",
+            "price": 450,
+            "latitude": 12.9716,
+            "longitude": 77.5946,
+            "pickup_area": "Hostel C Block",
+        },
+    )
+    assert prod_res.status_code == 200
+    pid = prod_res.json()["id"]
+
+    convo = client.post(
+        "/chat/conversations/start",
+        headers=auth_headers_a,
+        params={"other_user_id": user_b.id, "product_id": pid},
+    ).json()
+    cid = convo["conversation_id"]
+    secret_msg = "Meet at my secret dorm room 404 tonight"
+    assert (
+        client.post(
+            f"/chat/conversations/{cid}/messages",
+            headers=auth_headers_a,
+            json={"content": secret_msg},
+        ).status_code
+        == 200
+    )
+
+    # Confirm recipient notification initially holds preview
+    notif_before = (
+        db.query(Notification)
+        .filter(Notification.user_id == user_b.id, Notification.type == "NEW_MESSAGE")
+        .first()
+    )
+    assert notif_before is not None and "secret dorm room 404" in (notif_before.message or "")
+
+    # Delete User A's account
+    old_hash = user_a.password_hash
+    assert client.delete("/auth/me", headers=auth_headers_a).status_code == 200
+
+    db.refresh(user_a)
+    assert user_a.password_hash != old_hash
+    assert user_a.password_hash.startswith("!deleted:")
+    assert verify_password("password123", user_a.password_hash) is False
+
+    prod = db.query(Product).filter_by(id=pid).one()
+    assert prod.latitude is None and prod.longitude is None and prod.location is None
+    assert prod.pickup_area is None
+
+    db.refresh(notif_before)
+    assert "secret dorm room 404" not in (notif_before.message or "")
+    assert notif_before.message == "[Message removed — account deleted]"
+
+
+def test_logout_removes_push_subscriptions_and_anti_enumeration_and_publishable_keys(
+    client, db, user_a, auth_headers_a, monkeypatch, caplog
+):
+    import logging
+    from app.core.config import is_supabase_public_key
+    from app.models.notification import PushSubscription
+    from app.routers import auth as auth_router
+    from app.routers import notifications as notif_router
+
+    # 1. Logout removes device push subscription (targeted when push_endpoint provided, all when omitted)
+    ep1 = "https://fcm.googleapis.com/fcm/send/device-shared-1"
+    ep2 = "https://fcm.googleapis.com/fcm/send/device-personal-2"
+    for ep in (ep1, ep2):
+        r_sub = client.post(
+            "/notifications/push-subscription",
+            headers=auth_headers_a,
+            json={"endpoint": ep, "p256dh": "k1", "auth": "a1"},
+        )
+        assert r_sub.status_code == 200
+    assert db.query(PushSubscription).filter_by(user_id=user_a.id).count() == 2
+
+    # Targeted logout removes only ep1
+    tok1 = client.post("/auth/login", json={"email": user_a.email, "password": "password123"}).json()["access_token"]
+    assert (
+        client.post(
+            "/auth/logout",
+            headers={"Authorization": f"Bearer {tok1}"},
+            json={"push_endpoint": ep1},
+        ).status_code
+        == 200
+    )
+    remaining = [s.endpoint for s in db.query(PushSubscription).filter_by(user_id=user_a.id).all()]
+    assert remaining == [ep2]
+
+    # Default logout (no push_endpoint) removes all remaining subscriptions for user
+    tok2 = client.post("/auth/login", json={"email": user_a.email, "password": "password123"}).json()["access_token"]
+    assert client.post("/auth/logout", headers={"Authorization": f"Bearer {tok2}"}).status_code == 200
+    assert db.query(PushSubscription).filter_by(user_id=user_a.id).count() == 0
+    assert user_a.id not in notif_router._push_subscriptions
+    client.cookies.clear()
+
+    # 2. /register/send-otp returns uniform status codes & cooldowns for existing vs non-existing emails
+    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(auth_router, "is_email_configured", lambda: False)
+    r_exist_503 = client.post("/auth/register/send-otp", json={"email": user_a.email})
+    r_new_503 = client.post("/auth/register/send-otp", json={"email": "brand.new.enum@college.edu"})
+    assert r_exist_503.status_code == 503
+    assert r_new_503.status_code == 503
+
+    # With email configured, both existing and new hit identical 200 then 429 cooldown
+    auth_router._local_otp_store.clear()
+    auth_router._local_otp_cooldowns.clear()
+    rate_limit._local_rate_store.clear()
+    monkeypatch.setattr(auth_router, "is_email_configured", lambda: True)
+    monkeypatch.setattr(auth_router, "send_email_verification_otp", lambda email, otp: True)
+    r_exist_1 = client.post("/auth/register/send-otp", json={"email": user_a.email})
+    r_new_1 = client.post("/auth/register/send-otp", json={"email": "brand.new.enum2@college.edu"})
+    assert r_exist_1.status_code == 200 and r_new_1.status_code == 200
+    assert r_exist_1.json() == r_new_1.json()
+    r_exist_2 = client.post("/auth/register/send-otp", json={"email": user_a.email})
+    r_new_2 = client.post("/auth/register/send-otp", json={"email": "brand.new.enum2@college.edu"})
+    assert r_exist_2.status_code == 429 and r_new_2.status_code == 429
+
+    # 3. Supabase publishable key detection
+    assert is_supabase_public_key("sb_publishable_abc123XYZ") is True
+    assert is_supabase_anon_key("sb_publishable_abc123XYZ") is True
+    assert is_supabase_public_key("sb_secret_abc123XYZ") is False
+
+    # 4. Supabase /auth/v1/recover non-2xx logs warning while returning generic response
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(settings, "SUPABASE_URL", "https://proj.supabase.co")
+    monkeypatch.setattr(settings, "SUPABASE_ANON_KEY", "sb_publishable_test")
+    monkeypatch.setattr(auth_router, "send_password_reset_email", lambda *a, **kw: False)
+    monkeypatch.setattr(auth_router.httpx, "post", lambda *a, **kw: SimpleNamespace(status_code=500))
+    with caplog.at_level(logging.WARNING, logger="productxchange.auth"):
+        r_fp = client.post("/auth/forgot-password", json={"email": user_a.email})
+    assert r_fp.status_code == 200
+    assert any("recovery" in rec.message.lower() for rec in caplog.records)
+
+
+def test_deployment_safeguards_seed_migrate_and_terraform(monkeypatch):
+    import importlib
+    from pathlib import Path
+    import seed_demo
+    import migrate_to_postgres
+
+    # 1. seed_demo refuses non-dev environments (case-insensitive / staging)
+    monkeypatch.delenv("FORCE_DEMO_SEED", raising=False)
+    for env_val in ("Production", "PROD", "staging"):
+        monkeypatch.setattr(settings, "ENV", env_val)
+        with pytest.raises(SystemExit) as exc_info:
+            seed_demo.main()
+        assert exc_info.value.code == 1
+
+    # 2. migrate_to_postgres uses Alembic upgrade head and includes all 16 models (incl. revoked_sessions & voice_notes)
+    importlib.reload(migrate_to_postgres)
+    table_names = {t for _, t, _ in migrate_to_postgres.MIGRATION_MODELS}
+    assert {"revoked_sessions", "voice_notes", "push_subscriptions", "saved_searches", "saved_products", "muted_notifications"}.issubset(table_names)
+    assert len(table_names) == 16
+    assert "sslmode=require" in migrate_to_postgres.normalize_postgres_url(
+        "postgresql://u:p@db.abc.rds.amazonaws.com:5432/px"
+    )
+    mig_src = (Path(__file__).resolve().parents[1] / "migrate_to_postgres.py").read_text(encoding="utf-8")
+    assert "run_alembic_migrations(" in mig_src
+    assert "Base.metadata.create_all" not in mig_src
+
+    # 3. Terraform ECS exposes VOICE_ENCRYPTION_KEY and VOICE_ENCRYPTION_OLD_KEYS
+    repo_root = Path(__file__).resolve().parents[2]
+    ecs_tf = (repo_root / "infra" / "terraform" / "ecs.tf").read_text(encoding="utf-8")
+    vars_tf = (repo_root / "infra" / "terraform" / "variables.tf").read_text(encoding="utf-8")
+    assert "voice_encryption_key_arn" in vars_tf
+    assert "VOICE_ENCRYPTION_KEY" in ecs_tf
+    assert "VOICE_ENCRYPTION_OLD_KEYS" in ecs_tf

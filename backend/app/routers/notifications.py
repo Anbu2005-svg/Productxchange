@@ -80,6 +80,24 @@ def _validate_push_endpoint(endpoint: str):
 _push_subscriptions: Dict[int, list] = {}
 MAX_PUSH_CACHE_USERS = 10000
 
+
+def remove_user_push_subscriptions(db: Session, user_id: int, endpoint: Optional[str] = None) -> int:
+    """Remove persisted and cached Web Push subscriptions for a user (single device or all)."""
+    from app.models.notification import PushSubscription
+
+    q = db.query(PushSubscription).filter(PushSubscription.user_id == user_id)
+    if endpoint:
+        q = q.filter(PushSubscription.endpoint == endpoint)
+        if user_id in _push_subscriptions:
+            _push_subscriptions[user_id] = [
+                s for s in _push_subscriptions[user_id] if s.get("endpoint") != endpoint
+            ]
+            if not _push_subscriptions[user_id]:
+                _push_subscriptions.pop(user_id, None)
+    else:
+        _push_subscriptions.pop(user_id, None)
+    return q.delete(synchronize_session=False)
+
 Category = Literal["offers", "rentals", "listing_expiry", "saved_searches", "messages"]
 EVENT_CATEGORIES = {
     **dict.fromkeys(("OFFER_RECEIVED", "OFFER_ACCEPTED", "OFFER_REJECTED", "COUNTER_OFFER",

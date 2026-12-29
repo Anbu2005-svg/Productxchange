@@ -413,8 +413,8 @@ def create_demo_data(db, is_sqlite_mode: bool):
 
 
 def main():
-    if settings.ENV == "production" and not os.environ.get("FORCE_DEMO_SEED"):
-        print("❌ ERROR: Demo seeding is strictly prohibited in production environment.")
+    if settings.is_prod_env and not os.environ.get("FORCE_DEMO_SEED"):
+        print("❌ ERROR: Demo seeding is strictly prohibited outside explicit development/test environments.")
         print("To override deliberately, set environment variable FORCE_DEMO_SEED=1")
         sys.exit(1)
 

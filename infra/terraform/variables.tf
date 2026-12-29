@@ -70,6 +70,16 @@ variable "handshake_secret_arn" {
   default     = ""
 }
 
+variable "voice_encryption_key_arn" {
+  description = "AWS Secrets Manager ARN containing dedicated VOICE_ENCRYPTION_KEY (32+ random chars) for AES-256-GCM voice notes."
+  default     = ""
+}
+
+variable "voice_encryption_old_keys_arn" {
+  description = "Optional AWS Secrets Manager ARN containing comma-separated VOICE_ENCRYPTION_OLD_KEYS for seamless key rotation."
+  default     = ""
+}
+
 variable "frontend_origins" {
   description = "Allowed frontend CORS origins."
   type        = list(string)

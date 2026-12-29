@@ -345,3 +345,59 @@ def test_voice_note_max_2mb_encrypts_and_streams_cleanly(
     play = client.get(f"/chat/conversations/{cid}/voice/{vn_id}", headers=auth_headers_b)
     assert play.status_code == 200
     assert play.content == payload
+
+
+def test_voice_note_key_rotation_and_legacy_reencryption(
+    client, db, user_a, user_b, auth_headers_a, auth_headers_b, monkeypatch
+):
+    from app.core.voice_crypto import is_encrypted_voice_bytes, reencrypt_voice_notes
+
+    old_key = "old-voice-key-32bytes-minimum-rotation-alpha-1111"
+    new_key = "new-voice-key-32bytes-minimum-rotation-beta-2222"
+    monkeypatch.setattr(settings, "VOICE_ENCRYPTION_KEY", old_key)
+    monkeypatch.setattr(settings, "VOICE_ENCRYPTION_OLD_KEYS", [])
+
+    cid = _start_convo(client, auth_headers_a, user_b.id)
+    clip = _make_webm(240)
+    up = client.post(
+        f"/chat/conversations/{cid}/voice",
+        headers=auth_headers_a,
+        files={"file": ("rot.webm", clip, "audio/webm")},
+        data={"duration_seconds": "4"},
+    )
+    assert up.status_code == 200
+    vn_id = up.json()["voice_note"]["id"]
+
+    # Also seed a second voice note with legacy unencrypted bytes in DB
+    up_legacy = client.post(
+        f"/chat/conversations/{cid}/voice",
+        headers=auth_headers_a,
+        files={"file": ("legacy.webm", clip, "audio/webm")},
+        data={"duration_seconds": "3"},
+    )
+    assert up_legacy.status_code == 200
+    legacy_id = up_legacy.json()["voice_note"]["id"]
+    legacy_row = db.query(VoiceNote).filter_by(id=legacy_id).one()
+    legacy_row.audio_bytes = clip
+    db.commit()
+
+    # Rotating key without VOICE_ENCRYPTION_OLD_KEYS fails closed
+    monkeypatch.setattr(settings, "VOICE_ENCRYPTION_KEY", new_key)
+    assert client.get(f"/chat/conversations/{cid}/voice/{vn_id}", headers=auth_headers_b).status_code == 500
+
+    # Adding old_key to VOICE_ENCRYPTION_OLD_KEYS restores seamless playback
+    monkeypatch.setattr(settings, "VOICE_ENCRYPTION_OLD_KEYS", [old_key])
+    ok = client.get(f"/chat/conversations/{cid}/voice/{vn_id}", headers=auth_headers_b)
+    assert ok.status_code == 200
+    assert ok.content == clip
+
+    # Re-encrypting migrates both old-key and legacy plaintext rows onto new_key
+    count = reencrypt_voice_notes(db)
+    assert count == 2
+    db.refresh(legacy_row)
+    assert is_encrypted_voice_bytes(bytes(legacy_row.audio_bytes))
+
+    # Even after retiring VOICE_ENCRYPTION_OLD_KEYS, both clips play cleanly under new_key
+    monkeypatch.setattr(settings, "VOICE_ENCRYPTION_OLD_KEYS", [])
+    assert client.get(f"/chat/conversations/{cid}/voice/{vn_id}", headers=auth_headers_b).content == clip
+    assert client.get(f"/chat/conversations/{cid}/voice/{legacy_id}", headers=auth_headers_b).content == clip
