@@ -143,6 +143,13 @@ test("UPI validation matches backend 64/120 caps and redirect/notification guard
   assert.ok(dealsSrc.includes("compressImage(file"), "deals condition photo upload must compress images");
 });
 
+test("Modal.tsx keeps focus inside inputs when parent re-renders with a new onClose handler", () => {
+  const modalSrc = source("src/components/ui/Modal.tsx");
+  assert.ok(modalSrc.includes("onCloseRef"), "Modal must store onClose in a ref");
+  assert.ok(modalSrc.includes("}, [isOpen]);"), "Modal focus effect must depend only on [isOpen]");
+  assert.ok(!modalSrc.includes("}, [isOpen, onClose]);"), "Modal focus effect must not re-run on onClose identity changes");
+});
+
 test("only public static files are cached and old private caches are purged", async () => {
   const events = {};
   const writes = [];

@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **278 Backend Tests across 34 Modules (`276 passed, 2 skipped, 0 warnings` without PG)** + **8 Frontend Tests (Security & Mapbox)** • **14 App Routes & Proxy Middleware Compiled** • **0 Frontend Vulnerabilities (`npm audit`) & CI/CD Hardened**
+> **Status:** Production-Ready PWA & Enterprise API • **278 Backend Tests across 34 Modules (`276 passed, 2 skipped, 0 warnings` without PG)** + **9 Frontend Tests (Security & Mapbox)** • **14 App Routes & Proxy Middleware Compiled** • **0 Frontend Vulnerabilities (`npm audit`) & CI/CD Hardened**
 
 ---
 
@@ -69,6 +69,7 @@ Local verification covered the production build, Chromium login and cookie-based
 - **CSP Nonces, CSRF, WebSockets & AI Isolation**: Added per-request nonce CSP headers in [proxy.ts](frontend/src/proxy.ts) and [layout.tsx](frontend/src/app/layout.tsx) (dynamic SSR across all 14 routes), extracted [offline.js](frontend/public/offline.js) from `offline.html`, removed `'unsafe-inline'` scripts and wildcard `https:` `img-src`, added production CSRF origin checks and `CORP: same-origin` headers in [main.py](backend/app/main.py), CIDR-aware `TRUSTED_PROXIES` in [rate_limit.py](backend/app/core/rate_limit.py), strict CSWSH `Origin` checks & WebRTC SDP/ICE validation in [chat.py](backend/app/routers/chat.py), `POST /chat/conversations/{id}/read`, exact-hostname checks preventing custom AI URLs from inheriting cloud API keys in [vision.py](backend/app/ai/vision.py), and prompt-injection isolation in [description.py](backend/app/ai/description.py).
 - **CI/CD, Containers & Terraform Hardening**: Split test/lint tooling into [requirements-dev.txt](backend/requirements-dev.txt), pinned [requirements.txt](backend/requirements.txt) (removing unused `passlib`), converted [backend/Dockerfile](backend/Dockerfile) to multi-stage slim, required `JWT_SECRET` with `ENV=production` in [docker-compose.yml](docker-compose.yml), SHA-pinned GitHub Actions with `permissions: contents: read` plus `pip-audit` & `npm audit --audit-level=high` in [ci.yml](.github/workflows/ci.yml), and hardened Terraform (`ecs.tf`, `rds.tf`, `main.tf`, `outputs.tf`, `variables.tf`, plus private encrypted ElastiCache [redis.tf](infra/terraform/redis.tf)).
 - **Post-Deploy Cross-Stack & Infra Fixes**: Fixed `listings/[id]/page.tsx` *Message Seller* contract (`?other_user_id=&product_id=` → `conversation_id`), allowed/froze `pickup_area` on `PATCH /products/{id}`, constrained `HandshakeVerify.pin` to ASCII digits with UTF-8 byte comparison, fixed `#reset_token=` (`?reset=1`) and added Supabase recovery (`POST /auth/supabase/reset-password` + `type=recovery` UI flow), hardened redirect/notification/SW URL guards against control characters, compressed rental condition photos on `/deals`, matched exact `/transactions`, `/notifications`, and `/saved-searches` paths for `CORP: same-origin`, pinned `openrouter.ai` hostname + guarded empty `choices` in `vision.py`, added `ge=0` price query bounds, disabled `X-Powered-By`, matched `upi.ts` to backend `64/120` VPA limits, removed unused `frontend/src/lib/qr.ts` (QR uses `qrcode`), neutralized unverified OAuth link conflicts, added `rds.amazonaws.com` `sslmode=require`, and hardened Terraform/Cloud Map/`deploy.yml`/pinned Docker base tags.
+- **Supabase Storage Lockdown & Modal Input Focus Fix**: Removed the 3 open `anon`/`authenticated` `storage.objects` policies on the live `products` bucket (`INSERT`, `UPDATE`, `DELETE`), keeping only `Public read products bucket` (`SELECT` / `public`) so all media writes/deletes flow strictly through the Render backend (`SUPABASE_SERVICE_ROLE_KEY`). Fixed [Modal.tsx](frontend/src/components/ui/Modal.tsx) so typing/deleting inside modals (offer price, notes, reports, UPI editor) never loses focus back to the close button (stored `onClose` in a ref, focused the first form field once on open, and restored prior focus on close), with a regression test in [security.test.cjs](frontend/tests/security.test.cjs).
 
 ## Executive Summary & Abstract
 
@@ -161,6 +162,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **37** | *"ok i use gemini api via google ai studio..."* & *"ok add openrouter if gemini fails and in last set grooq for qwen3.8-27b ?"* | Added Google AI Studio Gemini support (`gemini-3.5-flash-lite` with `503` retry to `gemini-flash-lite-latest`) plus automatic fallback chain to OpenRouter (`particle-ai/particle-1:free` with native fallback to `google/gemma-4-31b-it:free` / `google/gemma-4-26b-a4b-it:free`, `HTTP-Referer`/`X-Title`, `temperature=0.2`, 18s timeout) and Groq (`qwen/qwen3.8-27b`); fixed `/openai` URL builder, real PNG/WebP/JPEG MIME detection, single-call `title`/`description` reuse, allowlisted category `&` preservation, key-safe `502` errors, active-tab compressed image upload in `listings/new/page.tsx`, offline AI env isolation in `conftest.py`, and 6 mocked unit tests (`test_ai_gemini.py`). | **264 Backend Tests across 33 Modules (`262 passed, 2 skipped, 0 warnings`)** • **Live Gemini (`6/6`) + Groq (`6/6`) + OpenRouter Verified** • **Frontend `npm test` 5/5 & `tsc` Clean** |
 | **38** | *"Full security audit hardening sweep + migration 0007 deployment prep"* | Applied and verified `0007_security_hardening.py` on live Supabase (`users.upi_id`, `transactions.handshake_nonce`, `transactions.handshake_failed_attempts`, `uq_users_email_lower`, default-privilege & sequence revokes); added lossless EXIF/metadata stripping (`media.py`), separated `SUPABASE_ANON_KEY`/`SUPABASE_SERVICE_ROLE_KEY` with fail-fast prod check, per-request nonce CSP (`proxy.ts`/`layout.tsx`/`offline.js`), CSRF + `CORP: same-origin` + CIDR `TRUSTED_PROXIES`, server-verified `seller_upi_id` & handshake PIN lockout, OAuth/GDPR hardening, `requirements-dev.txt`, SHA-pinned Actions, multi-stage `Dockerfile`, ElastiCache `redis.tf` & Terraform hardening; added 11 security audit tests (`test_full_security_audit_fixes.py`) and 2 frontend security tests (`security.test.cjs`). | **275 Backend Tests across 34 Modules (`273 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 7/7, `tsc` 0 errors, `npm audit` 0 vulnerabilities, `next build` 14 dynamic SSR routes** • **`alembic 0007 (head)` & `ruff` Clean** |
 | **39** | *"Swarm + Teamwork post-deploy audit & targeted bugfix sweep"* | Resolved all live cross-stack bugs and requested polish items: fixed *Message Seller* query-param/`conversation_id` contract, `PATCH /products/{id}` `pickup_area` (frozen on active deals), non-ASCII handshake PIN `422` + UTF-8 `compare_digest`, `?reset=1` fragment recovery + `POST /auth/supabase/reset-password`, control-char open-redirect guards (`login`, `NotificationBell`, `sw.js`), compressed `/deals` condition photos, exact-route `CORP: same-origin`, `vision.py` hostname & empty-`choices` guards, `ge=0` price bounds, `poweredByHeader: false`, `upi.ts` `64/120` limits, removed dead `lib/qr.ts`, OAuth `IntegrityError` unverified-account rotation, live product `#9` `&amp;` cleanup, `rds.amazonaws.com` `sslmode`, Terraform Cloud Map/IAM/RDS fixes, `deploy.yml` build args & migration task, and pinned Docker tags. Added 3 backend & 1 frontend regression tests. | **278 Backend Tests across 34 Modules (`66/66` affected suites re-run; `14/14` in `test_full_security_audit_fixes.py`)** • **Frontend `npm test` 8/8, `tsc` 0 errors, `next build` Clean** • **`alembic 0007 (head)` & `ruff` Clean** |
+| **40** | *"Lock down Supabase Storage policies & fix Modal input focus"* | Removed the 3 open `anon`/`authenticated` `storage.objects` policies on live `Productxchange-db` (`Allow uploads`, `Allow updates`, `Allow deletes` in `products`), keeping only `Public read products bucket` (`SELECT` / `public`) so writes/deletes go strictly through Render (`SUPABASE_SERVICE_ROLE_KEY`); fixed `Modal.tsx` focus-stealing bug (`onCloseRef` + `[isOpen]`-only effect, initial focus on first form field, restore focus on close) so typing/deleting inside Offer, Report, and UPI modals works continuously; added regression test in `security.test.cjs`. | **278 Backend Tests across 34 Modules + 9 Frontend `npm test` (`9/9` Passed)** • **`tsc` 0 errors & `next build` Clean** • **Live Storage Policies & `200` Image Read Verified** |
 
 ---
 
@@ -406,7 +408,7 @@ Run all 278 automated unit, integration, and security tests across all 34 backen
 ```
 **Expected Output**:
 ```
-276 passed, 2 skipped (PG-only), 0 warnings — across 34 Modules (+ 8 frontend npm test)
+276 passed, 2 skipped (PG-only), 0 warnings — across 34 Modules (+ 9 frontend npm test)
 ```
 
 ---
@@ -459,7 +461,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **278 backend tests across 34 test modules** (`276 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **8 frontend tests** (`npm test`: 5 security tests + 3 Mapbox integration tests):
+The project is backed by **278 backend tests across 34 test modules** (`276 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **9 frontend tests** (`npm test`: 6 security/UI tests + 3 Mapbox integration tests):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -497,7 +499,7 @@ The project is backed by **278 backend tests across 34 test modules** (`276 pass
 | 32 | `test_search_indexes_migration.py` | 6 | Alembic `0006` -> `0005` single-head chain, PostgreSQL dialect guards, dynamic `pg_trgm` schema resolution (`extensions` vs default), 4 GIN trigram indexes matching `products.py` `.ilike()` columns, and safe `downgrade()` |
 | 33 | `test_ai_gemini.py` | 6 | Gemini `/v1beta/openai` URL builder, `.env`/settings loading, PNG/WebP MIME detection, XSS escaping & allowlisted `&` category preservation, `503` retry to `gemini-flash-lite-latest`, full `Gemini → OpenRouter → Groq (qwen/qwen3.8-27b)` fallback chain, and key-safe `502` errors |
 | 34 | `test_full_security_audit_fixes.py` | 14 | Migration `0007` schema/RLS hardening, EXIF/metadata stripping (`media.py`), Supabase `anon` vs `service_role` separation, OAuth pre-hijack & GDPR erasure, server-verified `seller_upi_id` & handshake PIN lockout, CSRF/`CORP` exact routes, CIDR `TRUSTED_PROXIES`, WS CSWSH/SDP guards, AI hostname & empty-`choices` guards, `pickup_area` edit/freeze, `ge=0` price bounds, non-ASCII PIN `422`, Supabase password recovery endpoint, saved-search quota |
-| | **Total Tests** | **278** | **34 backend modules (`276 passed, 2 PG-only skipped, 0 warnings` locally) + 8 frontend `npm test`** |
+| | **Total Tests** | **278** | **34 backend modules (`276 passed, 2 PG-only skipped, 0 warnings` locally) + 9 frontend `npm test`** |
 
 ---
 
@@ -530,7 +532,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 278 Backend Pytest Tests (34 Modules; 276 pass + 2 PG-only skip, 0 warnings locally) + 8 Frontend Tests
+    ├── 278 Backend Pytest Tests (34 Modules; 276 pass + 2 PG-only skip, 0 warnings locally) + 9 Frontend Tests
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
