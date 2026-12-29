@@ -6,6 +6,7 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import {
   api,
+  compressImage,
   getCurrentUserCached,
   Product,
   resolveImageUrl,
@@ -199,7 +200,8 @@ export default function EditListingPage() {
         setUploadingImage(true);
         for (const [angle, file] of angleEntries) {
           try {
-            await uploadProductImageWithAngle(Number(id), file, angle);
+            const compressed = await compressImage(file);
+            await uploadProductImageWithAngle(Number(id), compressed, angle);
           } catch {}
         }
         if (is3DReady) {
@@ -216,7 +218,8 @@ export default function EditListingPage() {
       if (newFiles.length > 0) {
         setUploadingImage(true);
         for (const file of newFiles) {
-          await uploadProductImage(Number(id), file);
+          const compressed = await compressImage(file);
+          await uploadProductImage(Number(id), compressed);
         }
       }
 

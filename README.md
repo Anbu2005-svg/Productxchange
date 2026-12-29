@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **264 Backend Tests across 33 Modules (`262 passed, 2 skipped, 0 warnings` without PG)** + **5 Frontend Tests (Security & Mapbox)** • **13 App Routes & Proxy Middleware Compiled** • **0 Dependency CVEs & CI/CD Green**
+> **Status:** Production-Ready PWA & Enterprise API • **275 Backend Tests across 34 Modules (`273 passed, 2 skipped, 0 warnings` without PG)** + **7 Frontend Tests (Security & Mapbox)** • **14 App Routes & Proxy Middleware Compiled** • **0 Frontend Vulnerabilities (`npm audit`) & CI/CD Hardened**
 
 ---
 
@@ -57,9 +57,17 @@ Local verification covered the production build, Chromium login and cookie-based
 
 ### AI Photo Auto-Suggestion Update (Gemini → OpenRouter → Groq Fallback)
 
-- **Multi-Provider Fallback Chain**: Updated [config.py](backend/app/core/config.py), [vision.py](backend/app/ai/vision.py), [description.py](backend/app/ai/description.py), and [backend/.env.example](backend/.env.example) to load keys from both Pydantic `settings` (`.env`) and `os.environ` and automatically try configured providers in order: **Google AI Studio Gemini** (`GEMINI_API_KEY`: `gemini-3.5-flash-lite` with single-retry `503` fallback to `gemini-flash-lite-latest`) → **OpenRouter** (`OPENROUTER_API_KEY`: `openrouter/free`, overridable via `OPENROUTER_MODEL`) → **Groq** (`GROQ_API_KEY`: `qwen/qwen3.8-27b`, overridable via `GROQ_MODEL`) → optional **OpenAI** (`OPENAI_API_KEY`).
+- **Multi-Provider Fallback Chain**: Updated [config.py](backend/app/core/config.py), [vision.py](backend/app/ai/vision.py), [description.py](backend/app/ai/description.py), and [backend/.env.example](backend/.env.example) to load keys from both Pydantic `settings` (`.env`) and `os.environ` and automatically try configured providers in order: **Google AI Studio Gemini** (`GEMINI_API_KEY`: `gemini-3.5-flash-lite` with single-retry `503` fallback to `gemini-flash-lite-latest`) → **OpenRouter** (`OPENROUTER_API_KEY`: `particle-ai/particle-1:free` with native OpenRouter fallback to `google/gemma-4-31b-it:free` and `google/gemma-4-26b-a4b-it:free`, overridable via `OPENROUTER_MODEL`) → **Groq** (`GROQ_API_KEY`: `qwen/qwen3.8-27b`, overridable via `GROQ_MODEL`) → optional **OpenAI** (`OPENAI_API_KEY`).
 - **Single-Call Latency, MIME & Safety Fixes**: Requests `title`, `description`, and attributes in one vision call (reused by [ai.py](backend/app/routers/ai.py)), fixes `/openai` URL building so `/v1/` is never doubled, detects real `image/png` / `image/webp` / `image/jpeg` MIME types from magic bytes, parses markdown-fenced JSON safely, preserves exact allowlisted category/condition strings (preventing `&` → `&amp;` mismatches), and returns clean `502` errors without leaking API keys.
 - **Frontend Photo Handling & Offline Test Isolation**: Updated [listings/new/page.tsx](frontend/src/app/listings/new/page.tsx) to pick the photo from the active tab, compress it (`1280px`, quality `0.8`) before calling `/ai/suggest-listing`, and match categories/conditions case-insensitively. Updated [conftest.py](backend/tests/conftest.py) to clear AI keys during pytest and added 6 mocked unit tests in [test_ai_gemini.py](backend/tests/test_ai_gemini.py). Live Google AI Studio checks verified `gemini-3.5-flash-lite` (`2/2` OK) and `gemini-flash-lite-latest` (`2/2` OK).
+
+### Full Security Audit Hardening Update (Migration `0007`)
+
+- **Database Hardening (`0007_security_hardening.py`, Applied on Live Supabase)**: Added [0007_security_hardening.py](backend/alembic/versions/0007_security_hardening.py) (`0007` ➔ `0006`), adding `users.upi_id`, `transactions.handshake_nonce`, `transactions.handshake_failed_attempts` (`NOT NULL DEFAULT 0`), and case-insensitive unique index `uq_users_email_lower` on `users (LOWER(email))`. On PostgreSQL, enables RLS on `public.alembic_version` (when present) and revokes sequence grants and default `PUBLIC`/`anon`/`authenticated` privileges on future tables, sequences, and functions. Already applied and verified on live Supabase (`security_hardening_0007`, 0 new security advisor warnings).
+- **Supabase Key Separation, Auth & Session Hardening**: Separated `SUPABASE_ANON_KEY` (Auth calls) from `SUPABASE_SERVICE_ROLE_KEY` (Storage writes/deletes) in [config.py](backend/app/core/config.py) — production now refuses to boot if `STORAGE_BACKEND="supabase"` receives a public `anon` key. Tightened `JWT_SECRET` entropy validation (`32+` chars, `8+` unique chars), switched `AUTH_COOKIE_SAMESITE` default to `lax`, added optional `HANDSHAKE_SECRET` key separation, rotated passwords & bumped `session_version` on OAuth account linking, sanitized OAuth metadata/avatars, moved password-reset tokens to `#reset_token=` URL fragments with scrubbing on load, added `IntegrityError` email-uniqueness handling, lazy Redis reconnect in [auth.py](backend/app/routers/auth.py), expanded GDPR data export, and full erasure (including 3D `image_angles`, condition photos, avatars, and chat attachments).
+- **Media Metadata Stripping & Transaction Security**: Added lossless EXIF/GPS/XMP/IPTC/comment stripping in [media.py](backend/app/core/media.py) for JPEG/PNG/WebP uploads (products, avatars, condition photos, and AI suggestions), pinned `is_safe_image_url()` to the configured `SUPABASE_URL` host and `SUPABASE_BUCKET`, added upload rate limits (`30/min`), and deleted 3D `image_angles` files on listing deletion (`delete_product`). Replaced editable `localStorage` UPI IDs with server-verified `users.upi_id` (exposed as `seller_upi_id` only after confirmation) and added per-deal `handshake_nonce` with hard lockout after `10` failed PIN attempts (`MAX_HANDSHAKE_FAILURES = 10`).
+- **CSP Nonces, CSRF, WebSockets & AI Isolation**: Added per-request nonce CSP headers in [proxy.ts](frontend/src/proxy.ts) and [layout.tsx](frontend/src/app/layout.tsx) (dynamic SSR across all 14 routes), extracted [offline.js](frontend/public/offline.js) from `offline.html`, removed `'unsafe-inline'` scripts and wildcard `https:` `img-src`, added production CSRF origin checks and `CORP: same-origin` headers in [main.py](backend/app/main.py), CIDR-aware `TRUSTED_PROXIES` in [rate_limit.py](backend/app/core/rate_limit.py), strict CSWSH `Origin` checks & WebRTC SDP/ICE validation in [chat.py](backend/app/routers/chat.py), `POST /chat/conversations/{id}/read`, exact-hostname checks preventing custom AI URLs from inheriting cloud API keys in [vision.py](backend/app/ai/vision.py), and prompt-injection isolation in [description.py](backend/app/ai/description.py).
+- **CI/CD, Containers & Terraform Hardening**: Split test/lint tooling into [requirements-dev.txt](backend/requirements-dev.txt), pinned [requirements.txt](backend/requirements.txt) (removing unused `passlib`), converted [backend/Dockerfile](backend/Dockerfile) to multi-stage slim, required `JWT_SECRET` with `ENV=production` in [docker-compose.yml](docker-compose.yml), SHA-pinned GitHub Actions with `permissions: contents: read` plus `pip-audit` & `npm audit --audit-level=high` in [ci.yml](.github/workflows/ci.yml), and hardened Terraform (`ecs.tf`, `rds.tf`, `main.tf`, `outputs.tf`, `variables.tf`, plus private encrypted ElastiCache [redis.tf](infra/terraform/redis.tf)).
 
 ## Executive Summary & Abstract
 
@@ -100,7 +108,7 @@ The platform addresses core student-marketplace vulnerabilities: stranger danger
   - [Step 12: Test Progressive Web App (PWA) & Offline Mode](#step-12-test-progressive-web-app-pwa--offline-mode)
   - [Step 13: Run the Complete Automated Test Suite](#step-13-run-the-complete-automated-test-suite)
 - [4. Quickstart & Local Setup](#quickstart--local-setup)
-- [5. Complete Verification & Test Suite Matrix (258 Tests)](#complete-verification--test-suite-matrix)
+- [5. Complete Verification & Test Suite Matrix (275 Tests)](#complete-verification--test-suite-matrix)
 - [6. Tech Stack & Architecture](#tech-stack--architecture)
 - [7. Project Structure](#project-structure)
 - [8. Author & Academic Acknowledgement](#author--academic-acknowledgement)
@@ -149,7 +157,8 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **34** | *"ok run and test these uncommited changes ?"* & *"ok what changes you will automatically do you can do rest tell me how to do ?"* | Session & deployment security hardening (Supabase migration `0005` applied & verified; Vercel `NEXT_PUBLIC_API_BASE` verified live): DB-backed `revoked_sessions` logout surviving worker restarts/Redis failures, PostgreSQL RLS & revoked `PUBLIC`/`anon`/`authenticated` grants across all 15 app tables (`0005`), explicit dev-mode allowlist, bcrypt 72 UTF-8 byte validation, `Cache-Control: no-store` on auth responses, session-bound WebSocket tickets (closing active WS with `1008` on logout), first-party `/api/*` Next.js proxy removing `localStorage` `px_auth_token`, Service Worker v5 (`px-pwa-v5`) caching public assets only, `.dockerignore` files, `ENV ENV=production` in `backend/Dockerfile`, read-only Compose mounts, and `npm test` wired into `ci.yml`. | **245 Tests across 30 Modules (`243 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 2/2** • **15/15 `/api/*` Proxy Sandbox** |
 | **35** | *"free performance optimization sweep (backend feed/cache, pg_trgm migration, frontend dynamic imports)"* | Executed full-stack free performance optimization sweep: added `defer()`/`load_only()` on feed queries and `func.count(Product.id)` pagination counts, bounded 15s/128-entry LRU TTL cache (`public_cache.py`) with `Cache-Control: public, max-age=0, s-maxage=10, stale-while-revalidate=30` + `Vary: Authorization, Cookie` for anonymous `GET /products` & `/campuses` (`public, max-age=300, s-maxage=300, stale-while-revalidate=600` on `/categories`), immediate cache invalidation across `products.py`/`transaction_service.py`/`admin.py`/`auth.py`, Alembic `0006_pg_trgm_search_indexes.py` applied & verified on live Supabase (`pg_trgm` in `extensions` schema, 4 GIN indexes, 0 new warnings), and frontend `next/dynamic` lazy-loading + `getCurrentUserCached()` + image `priority`/`loading="lazy"` cutting `/listings/new` by `31.98 KB` (`-23.9%`) and `/listings/edit/[id]` by `20.41 KB` (`-18.7%`). Follow-up independent `teamwork` review caught and fixed `condition=""` vs `condition=" "` cache-key normalization and kept `private, no-store` whenever `Authorization` or `access_token` cookies are present. Added `test_performance_optimizations.py` (7 tests) and `test_search_indexes_migration.py` (6 tests). | **258 Tests across 32 Modules (`256 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 2/2 & Next.js Build Clean** • **9/9 Live `/api/*` Proxy & Cache-Isolation Checks** |
 | **36** | *"integrate mapbox api key for maps... make it full secure and bug-free"* | Integrated Mapbox Static Tiles (512px `@2x` Streets/Dark/Satellite) and Geocoding v5 campus search (`mapbox.ts`, `CampusMap.tsx`), added `pk.*` validation & `sk.*` secret-key guard, automatic keyless OpenStreetMap (`tile.openstreetmap.org`) fallback, async GPS centering, tight CSP `connect-src` rules in `next.config.js`, Docker build arg support, and 3 unit tests (`mapbox.test.cjs`). | **258 Backend Tests + 5 Frontend `npm test` (`5/5` Passed)** • **Next.js 16 Build & `tsc --noEmit` Clean** |
-| **37** | *"ok i use gemini api via google ai studio..."* & *"ok add openrouter if gemini fails and in last set grooq for qwen3.8-27b ?"* | Added Google AI Studio Gemini support (`gemini-3.5-flash-lite` with `503` retry to `gemini-flash-lite-latest`) plus automatic fallback chain to OpenRouter (`openrouter/free`) and Groq (`qwen/qwen3.8-27b`); fixed `/openai` URL builder, real PNG/WebP/JPEG MIME detection, single-call `title`/`description` reuse, allowlisted category `&` preservation, key-safe `502` errors, active-tab compressed image upload in `listings/new/page.tsx`, offline AI env isolation in `conftest.py`, and 6 mocked unit tests (`test_ai_gemini.py`). | **264 Backend Tests across 33 Modules (`262 passed, 2 skipped, 0 warnings`)** • **Live Gemini Verified (`2/2` Flash-Lite)** • **Frontend `npm test` 5/5 & `tsc` Clean** |
+| **37** | *"ok i use gemini api via google ai studio..."* & *"ok add openrouter if gemini fails and in last set grooq for qwen3.8-27b ?"* | Added Google AI Studio Gemini support (`gemini-3.5-flash-lite` with `503` retry to `gemini-flash-lite-latest`) plus automatic fallback chain to OpenRouter (`particle-ai/particle-1:free` with native fallback to `google/gemma-4-31b-it:free` / `google/gemma-4-26b-a4b-it:free`, `HTTP-Referer`/`X-Title`, `temperature=0.2`, 18s timeout) and Groq (`qwen/qwen3.8-27b`); fixed `/openai` URL builder, real PNG/WebP/JPEG MIME detection, single-call `title`/`description` reuse, allowlisted category `&` preservation, key-safe `502` errors, active-tab compressed image upload in `listings/new/page.tsx`, offline AI env isolation in `conftest.py`, and 6 mocked unit tests (`test_ai_gemini.py`). | **264 Backend Tests across 33 Modules (`262 passed, 2 skipped, 0 warnings`)** • **Live Gemini (`6/6`) + Groq (`6/6`) + OpenRouter Verified** • **Frontend `npm test` 5/5 & `tsc` Clean** |
+| **38** | *"Full security audit hardening sweep + migration 0007 deployment prep"* | Applied and verified `0007_security_hardening.py` on live Supabase (`users.upi_id`, `transactions.handshake_nonce`, `transactions.handshake_failed_attempts`, `uq_users_email_lower`, default-privilege & sequence revokes); added lossless EXIF/metadata stripping (`media.py`), separated `SUPABASE_ANON_KEY`/`SUPABASE_SERVICE_ROLE_KEY` with fail-fast prod check, per-request nonce CSP (`proxy.ts`/`layout.tsx`/`offline.js`), CSRF + `CORP: same-origin` + CIDR `TRUSTED_PROXIES`, server-verified `seller_upi_id` & handshake PIN lockout, OAuth/GDPR hardening, `requirements-dev.txt`, SHA-pinned Actions, multi-stage `Dockerfile`, ElastiCache `redis.tf` & Terraform hardening; added 11 security audit tests (`test_full_security_audit_fixes.py`) and 2 frontend security tests (`security.test.cjs`). | **275 Backend Tests across 34 Modules (`273 passed, 2 skipped, 0 warnings`)** • **Frontend `npm test` 7/7, `tsc` 0 errors, `npm audit` 0 vulnerabilities, `next build` 14 dynamic SSR routes** • **`alembic 0007 (head)` & `ruff` Clean** |
 
 ---
 
@@ -389,13 +398,13 @@ npm run dev
 ---
 
 ### Step 13: Run the Complete Automated Test Suite
-Run all 264 automated unit, integration, and security tests across all 33 backend modules:
+Run all 275 automated unit, integration, and security tests across all 34 backend modules:
 ```powershell
 .\venv\Scripts\python.exe -m pytest backend/tests -v
 ```
 **Expected Output**:
 ```
-262 passed, 2 skipped (PG-only), 0 warnings — across 33 Modules (+ 5 frontend npm test)
+273 passed, 2 skipped (PG-only), 0 warnings — across 34 Modules (+ 7 frontend npm test)
 ```
 
 ---
@@ -448,7 +457,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **264 backend tests across 33 test modules** (`262 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **5 frontend tests** (`npm test`: 2 security tests + 3 Mapbox integration tests):
+The project is backed by **275 backend tests across 34 test modules** (`273 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **7 frontend tests** (`npm test`: 4 security tests + 3 Mapbox integration tests):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -485,7 +494,8 @@ The project is backed by **264 backend tests across 33 test modules** (`262 pass
 | 31 | `test_performance_optimizations.py` | 7 | Bounded 15s/128-entry LRU TTL cache (`public_cache.py`), anonymous `/products` & `/campuses` & `/categories` cache/headers, `condition` whitespace & auth-header/cookie isolation, mutation invalidations across `products`/`transactions`/`admin`/`auth`, authenticated isolation, and deferred columns + seller `load_only()` across feed endpoints |
 | 32 | `test_search_indexes_migration.py` | 6 | Alembic `0006` -> `0005` single-head chain, PostgreSQL dialect guards, dynamic `pg_trgm` schema resolution (`extensions` vs default), 4 GIN trigram indexes matching `products.py` `.ilike()` columns, and safe `downgrade()` |
 | 33 | `test_ai_gemini.py` | 6 | Gemini `/v1beta/openai` URL builder, `.env`/settings loading, PNG/WebP MIME detection, XSS escaping & allowlisted `&` category preservation, `503` retry to `gemini-flash-lite-latest`, full `Gemini → OpenRouter → Groq (qwen/qwen3.8-27b)` fallback chain, and key-safe `502` errors |
-| | **Total Tests** | **264** | **33 backend modules (`262 passed, 2 PG-only skipped, 0 warnings` locally) + 5 frontend `npm test`** |
+| 34 | `test_full_security_audit_fixes.py` | 11 | Migration `0007` schema/RLS hardening, EXIF/metadata stripping (`media.py`), Supabase `anon` vs `service_role` separation, OAuth pre-hijack & GDPR erasure, server-verified `seller_upi_id` & handshake PIN lockout, CSRF/`CORP` headers, CIDR `TRUSTED_PROXIES`, WS CSWSH/SDP guards, AI URL hostname isolation & prompt-injection defenses, saved-search quota |
+| | **Total Tests** | **275** | **34 backend modules (`273 passed, 2 PG-only skipped, 0 warnings` locally) + 7 frontend `npm test`** |
 
 ---
 
@@ -518,7 +528,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 264 Backend Pytest Tests (33 Modules; 262 pass + 2 PG-only skip, 0 warnings locally) + 5 Frontend Tests
+    ├── 275 Backend Pytest Tests (34 Modules; 273 pass + 2 PG-only skip, 0 warnings locally) + 7 Frontend Tests
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -537,13 +547,14 @@ productxchange/
 │   ├── alembic/              # Database migration scripts & configurations
 │   ├── app/
 │   │   ├── ai/               # Vision, description, pricing & hybrid search modules
-│   │   ├── core/             # Security, JWT auth, database config & rate limiting
+│   │   ├── core/             # Security, JWT auth, media EXIF stripping, database config & rate limiting
 │   │   ├── models/           # SQLAlchemy database models (25 high-traffic indexes)
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 33 automated pytest modules (264 tests)
-│   ├── requirements.txt      # Python dependencies
+│   ├── tests/                # 34 automated pytest modules (275 tests)
+│   ├── requirements.txt      # Pinned production Python dependencies
+│   ├── requirements-dev.txt  # Dev/test dependencies (pytest, ruff, pip-audit)
 │   └── seed_demo.py          # Demo data generator for local testing
 ├── frontend/
 │   ├── public/
@@ -551,7 +562,8 @@ productxchange/
 │   │   ├── manifest.json     # W3C Progressive Web App manifest
 │   │   ├── robots.txt        # Crawler allow/disallow rules for public vs. auth routes
 │   │   ├── sw.js             # Service Worker v5 (px-pwa-v5 public asset caching, offline fallback, push)
-│   │   └── offline.html      # Standalone branded offline experience
+│   │   ├── offline.html      # Standalone branded offline experience
+│   │   └── offline.js        # External CSP-safe script for offline reconnect handling
 │   ├── src/
 │   │   ├── app/              # Next.js 16 App Router pages
 │   │   ├── components/       # UI components (CampusMap, MobileBottomNav, PwaInstallPrompt, BarcodeScannerModal, CameraCaptureModal, UpiPaymentModal, VoiceCallModal)

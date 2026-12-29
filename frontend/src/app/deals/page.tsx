@@ -13,6 +13,7 @@ import {
   getToken,
   API_BASE,
   returnRentalItem,
+  updateProfile,
 } from "@/lib/api";
 import { useToast } from "@/components/Toast";
 import { DealCardSkeleton } from "@/components/Skeleton";
@@ -1170,7 +1171,7 @@ export default function DealsPage() {
         })}
       </div>
 
-      {/* Direct UPI Payment / QR Modal */}
+      {/* Direct UPI Payment / QR Modal (Server-Verified Payee UPI ID) */}
       {selectedUpiDeal && (
         <UpiPaymentModal
           isOpen={!!selectedUpiDeal}
@@ -1181,19 +1182,25 @@ export default function DealsPage() {
               : selectedUpiDeal.seller?.full_name || "Campus Seller"
           }
           defaultUpiId={
-            typeof window !== "undefined"
-              ? localStorage.getItem(`px_upi_seller_${selectedUpiDeal.seller_id}`) || ""
-              : ""
+            selectedUpiDeal.seller_id === currentUser?.id
+              ? currentUser?.upi_id || selectedUpiDeal.seller_upi_id || ""
+              : selectedUpiDeal.seller_upi_id || ""
           }
           amount={selectedUpiDeal.agreed_price || selectedUpiDeal.product?.price || 0}
           dealId={selectedUpiDeal.id}
           productTitle={selectedUpiDeal.product?.title}
           isSeller={selectedUpiDeal.seller_id === currentUser?.id}
-          onUpiIdSaved={(savedUpi) => {
-            if (typeof window !== "undefined") {
-              localStorage.setItem(`px_upi_seller_${selectedUpiDeal.seller_id}`, savedUpi);
+          onUpiIdSaved={async (savedUpi) => {
+            try {
+              const updated = await updateProfile({ upi_id: savedUpi });
+              setCurrentUser(updated);
+              setSelectedUpiDeal((prev) => (prev ? { ...prev, seller_upi_id: savedUpi } : null));
+              showToast("Verified UPI ID saved to your account", "success");
+              loadData();
+            } catch (err: any) {
+              showToast(err?.message || "Failed to save UPI ID", "error");
+              throw err;
             }
-            showToast("UPI ID saved for this deal", "success");
           }}
         />
       )}

@@ -14,6 +14,7 @@ from geoalchemy2.functions import ST_MakePoint, ST_SetSRID, ST_Distance, ST_DWit
 
 from app.core.database import get_db, is_sqlite
 from app.core.config import settings
+from app.core.media import strip_image_metadata, validate_image_bytes
 from app.core.public_cache import (
     DEFAULT_TTL_SECONDS as PUBLIC_CATALOG_CACHE_TTL_SECONDS,
     build_cache_key,
@@ -593,16 +594,17 @@ def _delete_storage_file(u: str):
                 os.remove(fpath)
             except Exception as exc:
                 _products_logger.debug("Failed to remove local upload %s: %s", fname, type(exc).__name__)
-    elif settings.STORAGE_BACKEND == "supabase" and settings.SUPABASE_URL and settings.SUPABASE_KEY:
+    elif settings.STORAGE_BACKEND == "supabase" and settings.SUPABASE_URL and settings.supabase_storage_key:
         try:
+            storage_key = settings.supabase_storage_key
             base_url = settings.SUPABASE_URL.rstrip("/")
             public_prefix = f"{base_url}/storage/v1/object/public/{settings.SUPABASE_BUCKET}/"
             if u.startswith(public_prefix):
                 key = u[len(public_prefix):]
                 del_url = f"{base_url}/storage/v1/object/{settings.SUPABASE_BUCKET}/{key}"
                 headers = {
-                    "Authorization": f"Bearer {settings.SUPABASE_KEY}",
-                    "apikey": settings.SUPABASE_KEY,
+                    "Authorization": f"Bearer {storage_key}",
+                    "apikey": storage_key,
                 }
                 import httpx
                 with httpx.Client(timeout=10.0) as client:
@@ -612,15 +614,7 @@ def _delete_storage_file(u: str):
 
 
 def _validate_image_bytes(data: bytes, ext: str) -> bool:
-    if len(data) < 12:
-        return False
-    if ext in (".jpg", ".jpeg") and data.startswith(b"\xff\xd8\xff"):
-        return True
-    if ext == ".png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return True
-    if ext == ".webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        return True
-    return False
+    return validate_image_bytes(data, ext)
 
 
 @router.get("/saved", response_model=List[ProductOut])
@@ -781,14 +775,24 @@ def delete_product(product_id: int, user: User = Depends(get_current_user), db: 
 
     product.status = ProductStatus.REMOVED
 
-    # Clean up storage image files (local or Supabase) associated with this listing
+    # Clean up all storage image files (both image_urls and 3D image_angles) associated with this listing
+    urls_to_clean: set[str] = set()
     if product.image_urls:
         try:
             urls = product.image_urls if isinstance(product.image_urls, list) else json.loads(product.image_urls)
-            for u in urls:
-                _delete_storage_file(u)
+            urls_to_clean.update(u for u in urls if isinstance(u, str))
         except Exception as exc:
-            _products_logger.debug("Failed to clean up listing images: %s", type(exc).__name__)
+            _products_logger.debug("Failed to parse listing image_urls for cleanup: %s", type(exc).__name__)
+    if product.image_angles:
+        try:
+            angles = json.loads(product.image_angles) if isinstance(product.image_angles, str) else dict(product.image_angles)
+            if isinstance(angles, dict):
+                urls_to_clean.update(u for u in angles.values() if isinstance(u, str))
+        except Exception as exc:
+            _products_logger.debug("Failed to parse listing image_angles for cleanup: %s", type(exc).__name__)
+
+    for u in urls_to_clean:
+        _delete_storage_file(u)
 
     db.commit()
     invalidate_public_catalog_cache()
@@ -799,11 +803,21 @@ def delete_product(product_id: int, user: User = Depends(get_current_user), db: 
 def save_product(product_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Saves a listing to the student's personal wishlist / watchlist."""
     from app.models.product import SavedProduct
-    product = db.query(Product).filter(Product.id == product_id).first()
+    product = db.query(Product).options(joinedload(Product.seller)).filter(Product.id == product_id).first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
     if product.status == ProductStatus.REMOVED:
         raise HTTPException(status_code=400, detail="Cannot save a removed listing")
+    if product.seller and product.seller.is_blocked_flag:
+        raise HTTPException(status_code=404, detail="Product not found")
+    is_blocked = db.query(Block).filter(
+        or_(
+            (Block.blocker_id == user.id) & (Block.blocked_id == product.seller_id),
+            (Block.blocker_id == product.seller_id) & (Block.blocked_id == user.id),
+        )
+    ).first()
+    if is_blocked:
+        raise HTTPException(status_code=404, detail="Product not found")
 
     existing = db.query(SavedProduct).filter(
         SavedProduct.user_id == user.id,
@@ -870,6 +884,13 @@ def upload_image(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    allowed, retry_after = check_rate_limit(f"product_img_upload:{user.id}", 30, 60)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many image uploads. Please wait {retry_after} seconds.",
+        )
+
     product_query = db.query(Product).filter(Product.id == product_id)
     if not is_sqlite:
         product_query = product_query.with_for_update()
@@ -921,22 +942,25 @@ def upload_image(
     content = _read_bounded_upload(file.file, MAX_IMAGE_SIZE)
     if not _validate_image_bytes(content, ext):
         raise HTTPException(status_code=400, detail="Invalid image content or corrupt file headers.")
+    # Strip EXIF GPS / camera serial / text metadata server-side to protect seller location privacy
+    content = strip_image_metadata(content, ext)
 
     key = f"{uuid.uuid4().hex}{ext}"
 
-    if settings.STORAGE_BACKEND == "supabase" and settings.SUPABASE_URL and settings.SUPABASE_KEY:
+    storage_key = settings.supabase_storage_key
+    if settings.STORAGE_BACKEND == "supabase" and settings.SUPABASE_URL and storage_key:
         import httpx
         base_url = settings.SUPABASE_URL.rstrip("/")
         supabase_upload_url = f"{base_url}/storage/v1/object/{settings.SUPABASE_BUCKET}/{key}"
         headers = {
-            "Authorization": f"Bearer {settings.SUPABASE_KEY}",
-            "apikey": settings.SUPABASE_KEY,
+            "Authorization": f"Bearer {storage_key}",
+            "apikey": storage_key,
             "Content-Type": _EXT_TO_IMAGE_MIME[ext],
         }
         with httpx.Client(timeout=15.0) as client:
             resp = client.post(supabase_upload_url, headers=headers, content=content)
             if resp.status_code not in (200, 201):
-                raise HTTPException(status_code=500, detail=f"Failed to upload image to Supabase Storage: {resp.text}")
+                raise HTTPException(status_code=500, detail="Failed to upload image to cloud storage.")
         url = f"{base_url}/storage/v1/object/public/{settings.SUPABASE_BUCKET}/{key}"
     else:
         os.makedirs(settings.LOCAL_STORAGE_DIR, exist_ok=True)

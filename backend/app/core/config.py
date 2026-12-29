@@ -1,8 +1,33 @@
+import base64
 import json
+import logging
 import os
 from typing import Union
 from pydantic import AnyHttpUrl, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_config_logger = logging.getLogger("productxchange.config")
+
+_INSECURE_JWT_SECRETS = {
+    "CHANGE_ME_IN_PRODUCTION",
+    "anbu-productxchange-secret-key-2026",
+    "change-this-to-a-secure-random-32-character-secret-key-in-production",
+    "secret",
+    "dev-secret",
+}
+
+
+def is_supabase_anon_key(key: str) -> bool:
+    """Detect whether a Supabase JWT carries the public `anon` role."""
+    if not key or key.count(".") != 2:
+        return False
+    try:
+        payload_b64 = key.split(".")[1]
+        padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+        return str(payload.get("role", "")).lower() == "anon"
+    except Exception:
+        return False
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 DEFAULT_SQLITE_PATH = os.path.join(BACKEND_DIR, "productxchange.db").replace("\\", "/")
@@ -52,6 +77,7 @@ class Settings(BaseSettings):
     HANDSHAKE_SECRET: str = ""
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
+    AUTH_COOKIE_SAMESITE: str = "lax"  # First-party /api proxy uses Lax; override to "none" only for deliberate cross-site deployments
     TRUSTED_PROXIES: Union[list[str], str] = ["127.0.0.1", "::1", "localhost", "testclient"]
 
     @field_validator("TRUSTED_PROXIES", mode="before")
@@ -80,9 +106,21 @@ class Settings(BaseSettings):
     LOCAL_STORAGE_DIR: str = os.path.join(BACKEND_DIR, "uploads")
 
     # Supabase BaaS Integration (Primary Cloud Storage & Database)
+    # Separate public anon key (Auth endpoints) from server-only service_role key (Storage writes/deletes).
+    # Legacy SUPABASE_KEY remains supported as fallback for existing deployments.
     SUPABASE_URL: str = ""
     SUPABASE_KEY: str = ""
+    SUPABASE_ANON_KEY: str = ""
+    SUPABASE_SERVICE_ROLE_KEY: str = ""
     SUPABASE_BUCKET: str = "products"
+
+    @property
+    def supabase_auth_key(self) -> str:
+        return (self.SUPABASE_ANON_KEY or self.SUPABASE_KEY or "").strip()
+
+    @property
+    def supabase_storage_key(self) -> str:
+        return (self.SUPABASE_SERVICE_ROLE_KEY or self.SUPABASE_KEY or "").strip()
 
     VAPID_PUBLIC_KEY: str = ""
     VAPID_PRIVATE_KEY: str = ""
@@ -115,15 +153,25 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # Seamless fallback to local storage in dev/test; fail fast in production if Supabase credentials are missing
-if settings.STORAGE_BACKEND == "supabase" and not (settings.SUPABASE_URL and settings.SUPABASE_KEY):
+if settings.STORAGE_BACKEND == "supabase" and not (settings.SUPABASE_URL and settings.supabase_storage_key):
     if settings.is_prod_env:
-        raise ValueError("CRITICAL CONFIG ERROR: SUPABASE_URL and SUPABASE_KEY are required in production when STORAGE_BACKEND='supabase'.")
+        raise ValueError("CRITICAL CONFIG ERROR: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_KEY) are required in production when STORAGE_BACKEND='supabase'.")
     settings.STORAGE_BACKEND = "local"
+
+if settings.STORAGE_BACKEND == "supabase" and is_supabase_anon_key(settings.supabase_storage_key):
+    if settings.is_prod_env:
+        raise ValueError(
+            "CRITICAL SECURITY ERROR: Supabase Storage backend must use SUPABASE_SERVICE_ROLE_KEY (not the public anon key) in production."
+        )
+    _config_logger.warning(
+        "SECURITY WARNING: SUPABASE_KEY appears to be a public anon key. Configure SUPABASE_SERVICE_ROLE_KEY for server-side Storage writes/deletes and restrict bucket RLS."
+    )
 
 # Security check: fail-fast if default/weak JWT secret is used outside local development/tests
 if settings.is_prod_env and (
-    settings.JWT_SECRET in ("CHANGE_ME_IN_PRODUCTION", "anbu-productxchange-secret-key-2026")
+    settings.JWT_SECRET in _INSECURE_JWT_SECRETS
     or len(settings.JWT_SECRET) < 32
+    or len(set(settings.JWT_SECRET)) < 8
 ):
     raise ValueError("CRITICAL SECURITY ERROR: Insecure or default JWT_SECRET detected! Set a random 32+ character secret.")
 

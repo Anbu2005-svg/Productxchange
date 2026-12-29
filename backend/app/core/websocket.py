@@ -82,9 +82,11 @@ class ConnectionManager:
     async def send_user_notification(self, user_id, notification_data):
         await self.broadcast("user", user_id, notification_data)
 
-    def _is_origin_allowed(self, websocket: WebSocket) -> bool:
+    def _is_origin_allowed(self, websocket: WebSocket, require_origin_for_cookie: bool = False) -> bool:
         origin = websocket.headers.get("origin")
         if not origin:
+            if require_origin_for_cookie and settings.is_prod_env:
+                return False
             return True
         allowed = {o.rstrip("/") for o in settings.CORS_ORIGINS}
         return origin.rstrip("/") in allowed

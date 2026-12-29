@@ -5,6 +5,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.media import strip_image_metadata, validate_image_bytes
 from app.core.security import get_current_user, sanitize_text
 from app.models.user import User
 from app.ai import vision, description, pricing
@@ -18,15 +19,7 @@ MAX_IMAGE_SIZE = 5 * 1024 * 1024  # 5 MB
 
 
 def _validate_image_bytes(data: bytes, ext: str) -> bool:
-    if not data or len(data) < 12:
-        return False
-    if ext in (".jpg", ".jpeg") and data.startswith(b"\xff\xd8\xff"):
-        return True
-    if ext == ".png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return True
-    if ext == ".webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        return True
-    return False
+    return validate_image_bytes(data, ext)
 
 
 @router.post("/suggest-listing")
@@ -49,6 +42,8 @@ async def suggest_listing(file: UploadFile = File(...), user: User = Depends(get
 
     if not _validate_image_bytes(content, ext):
         raise HTTPException(status_code=400, detail="Corrupt or invalid image format.")
+    # Strip EXIF GPS / camera metadata before sending images to external AI providers
+    content = strip_image_metadata(content, ext)
 
     try:
         attrs = await anyio.to_thread.run_sync(vision.analyze_image, content)

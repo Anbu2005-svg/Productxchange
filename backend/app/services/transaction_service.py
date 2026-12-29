@@ -1,5 +1,6 @@
 import logging
 import os
+import secrets
 import threading
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -173,6 +174,9 @@ class TransactionService:
         if not reserved:
             raise HTTPException(status_code=409, detail="This listing is already reserved or unavailable.")
         tx.state = TransactionState.CONFIRMED
+        if not tx.handshake_nonce:
+            tx.handshake_nonce = secrets.token_hex(16)
+        tx.handshake_failed_attempts = 0
         competitors = self.db.query(Transaction).filter(
             Transaction.product_id == tx.product_id, Transaction.id != tx.id,
             Transaction.state.in_([TransactionState.PENDING, TransactionState.COUNTERED, TransactionState.ACCEPTED]),

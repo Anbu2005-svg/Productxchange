@@ -210,9 +210,14 @@ def test_fallback_chain_gemini_to_openrouter_to_groq_qwen(client, auth_headers_a
 
     # 1. Gemini fails (503 -> fallback 503), OpenRouter fails (503), Groq qwen/qwen3.8-27b succeeds
     attempts = []
+    openrouter_payloads = []
+    openrouter_headers = []
 
     def fake_chain_to_groq(url, json=None, headers=None, timeout=None):
         attempts.append((url, json["model"], headers.get("Authorization")))
+        if "openrouter.ai" in url:
+            openrouter_payloads.append(json)
+            openrouter_headers.append(headers)
         if "groq.com" in url:
             return _mock_chat_response(
                 '{"title":"Casio Calculator","description":"Clean campus calculator.",'
@@ -230,9 +235,16 @@ def test_fallback_chain_gemini_to_openrouter_to_groq_qwen(client, auth_headers_a
     assert attempts == [
         ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-custom-override", "Bearer gem-secret-test"),
         ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", vision.GEMINI_FALLBACK_MODEL, "Bearer gem-secret-test"),
-        ("https://openrouter.ai/api/v1/chat/completions", "openrouter/free", "Bearer or-secret-test"),
+        ("https://openrouter.ai/api/v1/chat/completions", "particle-ai/particle-1:free", "Bearer or-secret-test"),
         ("https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3.8-27b", "Bearer groq-secret-test"),
     ]
+    assert openrouter_payloads[0]["models"] == [
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
+    ]
+    assert openrouter_payloads[0]["temperature"] == 0.2
+    assert openrouter_headers[0]["X-Title"] == settings.PROJECT_NAME
+    assert openrouter_headers[0]["HTTP-Referer"].startswith("http")
     assert res.json()["attributes"]["category"] == "Lab Equipment & Calculators"
 
     # 2. Gemini times out -> OpenRouter succeeds (Groq is NOT called)
@@ -256,7 +268,7 @@ def test_fallback_chain_gemini_to_openrouter_to_groq_qwen(client, auth_headers_a
     assert res2.status_code == 200
     assert or_attempts == [
         ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-custom-override"),
-        ("https://openrouter.ai/api/v1/chat/completions", "openrouter/free"),
+        ("https://openrouter.ai/api/v1/chat/completions", "particle-ai/particle-1:free"),
     ]
     assert res2.json()["title"] == "Study Lamp"
 

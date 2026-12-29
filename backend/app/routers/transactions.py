@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.database import get_db, is_sqlite
 from app.core.config import settings
+from app.core.media import strip_image_metadata, validate_image_bytes
 from app.core.security import get_current_user
 from app.core.rate_limit import check_rate_limit
 from app.models.user import User
@@ -17,6 +18,7 @@ from app.schemas.transaction import TransactionCreate, TransactionAction, Transa
 from app.services.transaction_service import TransactionService
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
+MAX_HANDSHAKE_FAILURES = 10
 
 
 def _handshake_key() -> bytes:
@@ -26,10 +28,11 @@ def _handshake_key() -> bytes:
     return hmac.new(settings.JWT_SECRET.encode("utf-8"), b"px_handshake_key_v1", hashlib.sha256).digest()
 
 
-def _compute_handshake_pin(tx_id: int) -> str:
-    # Keyed HMAC using domain-separated server secret so attackers cannot pre-compute handshake PINs
-    h = hmac.new(_handshake_key(), f"px_handshake_{tx_id}".encode(), hashlib.sha256).hexdigest()
-    return f"{int(h[:6], 16) % 900000 + 100000}"
+def _compute_handshake_pin(tx_id: int, nonce: Optional[str] = None) -> str:
+    # Keyed HMAC bound to per-transaction random nonce (when set) and domain-separated server secret
+    msg = f"px_handshake_{tx_id}:{nonce}" if nonce else f"px_handshake_{tx_id}"
+    h = hmac.new(_handshake_key(), msg.encode(), hashlib.sha256).hexdigest()
+    return f"{int(h[:16], 16) % 900000 + 100000}"
 
 
 def _tx_to_out(tx: Transaction, user: Optional[User] = None) -> TransactionOut:
@@ -38,11 +41,14 @@ def _tx_to_out(tx: Transaction, user: Optional[User] = None) -> TransactionOut:
     # The buyer reveals it to the seller upon receiving item. Only the buyer receives the PIN in their transaction details.
     if tx.state in (TransactionState.CONFIRMED, TransactionState.COMPLETED):
         if user and user.id == tx.buyer_id:
-            out.handshake_pin = _compute_handshake_pin(tx.id)
+            out.handshake_pin = _compute_handshake_pin(tx.id, tx.handshake_nonce)
         else:
             out.handshake_pin = None
+        # Expose seller's server-verified UPI VPA only after confirmation so buyers cannot be diverted via localStorage
+        out.seller_upi_id = tx.seller.upi_id if tx.seller else None
     else:
         out.handshake_pin = None
+        out.seller_upi_id = None
     return out
 
 
@@ -210,6 +216,13 @@ def verify_handshake(
             detail="Only the seller can verify the buyer's handshake PIN at the physical meetup.",
         )
 
+    # Cumulative hard lockout across rate-limit windows to stop slow online PIN guessing
+    if (tx.handshake_failed_attempts or 0) >= MAX_HANDSHAKE_FAILURES:
+        raise HTTPException(
+            status_code=429,
+            detail="Handshake PIN verification is locked after too many failed attempts. Please coordinate with the buyer.",
+        )
+
     # Anti brute-force rate limit: max 5 attempts per minute per transaction
     allowed, retry_after = check_rate_limit(f"handshake_verify:{tx_id}:{user.id}", 5, 60)
     if not allowed:
@@ -218,8 +231,20 @@ def verify_handshake(
             detail=f"Too many failed PIN verification attempts. Please wait {retry_after} seconds before trying again.",
         )
 
-    expected_pin = _compute_handshake_pin(tx.id)
+    expected_pin = _compute_handshake_pin(tx.id, tx.handshake_nonce)
     if not secrets.compare_digest(payload.pin.strip(), expected_pin):
+        tx.handshake_failed_attempts = (tx.handshake_failed_attempts or 0) + 1
+        if tx.handshake_failed_attempts >= MAX_HANDSHAKE_FAILURES:
+            from app.routers.notifications import create_notification
+            create_notification(
+                db,
+                tx.buyer_id,
+                "HANDSHAKE_LOCKED",
+                "Handshake PIN locked for safety",
+                f"Too many failed PIN entries were attempted on deal #{tx.id}. Verify in person before proceeding.",
+                "/deals",
+            )
+        db.commit()
         raise HTTPException(status_code=400, detail="Invalid Handshake PIN. Please verify code with the other party.")
 
     svc = TransactionService(db)
@@ -309,12 +334,20 @@ def decide_extension(tx_id: int, decision: str, user: User = Depends(get_current
 @router.post("/{tx_id}/condition-photo")
 def upload_condition_photo(tx_id: int, file: UploadFile = File(...), user: User = Depends(get_current_user),
                            db: Session = Depends(get_db)):
-    from app.routers.products import _read_bounded_upload, _validate_image_bytes
+    from app.routers.products import _read_bounded_upload
+
+    allowed, retry_after = check_rate_limit(f"condition_photo:{user.id}", 10, 60)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many condition photo uploads. Please wait {retry_after} seconds.",
+        )
 
     tx = get_rental(tx_id, user, db)
     content = _read_bounded_upload(file.file, 2 * 1024 * 1024)
-    if file.content_type != "image/jpeg" or not _validate_image_bytes(content, ".jpg"):
+    if file.content_type != "image/jpeg" or not validate_image_bytes(content, ".jpg"):
         raise HTTPException(status_code=400, detail="Upload a JPEG condition photo.")
+    content = strip_image_metadata(content, ".jpg")
     if user.id == tx.buyer_id:
         tx.buyer_condition_photo = content
     else:
@@ -333,7 +366,14 @@ def get_condition_photo(tx_id: int, party: str, user: User = Depends(get_current
         content = tx.seller_condition_photo
     if not content:
         raise HTTPException(status_code=404, detail="Condition photo not found.")
-    return Response(content, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    return Response(
+        content,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, no-store",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        },
+    )
 
 
 @router.post("/{tx_id}/rental-dispute")

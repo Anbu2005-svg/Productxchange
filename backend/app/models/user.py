@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, Column, Integer, String, Boolean, Float, DateTime, func
+from sqlalchemy import BigInteger, Column, Index, Integer, String, Boolean, Float, DateTime, func
 from geoalchemy2 import Geography
 
 from app.core.database import Base
@@ -22,6 +22,7 @@ class User(Base):
     session_version = Column(Integer, nullable=False, default=0, server_default="0")
     full_name = Column(String, nullable=True)
     avatar_url = Column(String, nullable=True)
+    upi_id = Column(String(120), nullable=True)
 
     college = Column(String, nullable=True)  # optional metadata, not a gate
     verification_method = Column(String, nullable=True)  # college_email | phone_otp | gov_id
@@ -39,3 +40,6 @@ class User(Base):
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+Index("uq_users_email_lower", func.lower(User.email), unique=True)

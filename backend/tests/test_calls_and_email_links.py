@@ -40,7 +40,8 @@ def test_public_email_destinations(client, db, auth_headers_a, user_b, monkeypat
     assert reset.status_code == 200
     reset_url = urlsplit(links["reset"])
     assert (reset_url.scheme, reset_url.netloc, reset_url.path) == ("https", "marketplace.example.edu", "/login")
-    token = parse_qs(reset_url.query)["reset_token"][0]
+    assert reset_url.query == ""  # Reset token must not leak in URL query string
+    token = parse_qs(reset_url.fragment)["reset_token"][0]
     assert client.post("/auth/reset-password", json={"token": token, "new_password": "Newsecret123!"}).status_code == 200
     convo = client.post(f"/chat/conversations/start?other_user_id={user_b.id}", headers=auth_headers_a).json()
     cid = convo["conversation_id"]

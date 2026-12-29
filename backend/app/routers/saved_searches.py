@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.rate_limit import check_rate_limit
 from app.core.security import get_current_user
 from app.models.notification import MutedNotification, SavedSearch
 from app.models.product import Product, TransactionType
@@ -21,6 +22,7 @@ from app.models.user import User
 from app.routers.notifications import queue_notification
 
 router = APIRouter(prefix="/saved-searches", tags=["saved searches"])
+MAX_SAVED_SEARCHES_PER_USER = 20
 
 
 class SearchFilters(BaseModel):
@@ -61,12 +63,27 @@ def list_searches(user: User = Depends(get_current_user), db: Session = Depends(
 
 @router.post("", response_model=SearchOut, response_model_exclude_none=True)
 def save_search(filters: SearchFilters, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    allowed, retry_after = check_rate_limit(f"saved_search:{user.id}", 20, 60)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many saved search requests. Please wait {retry_after} seconds.",
+        )
     values = filters.model_dump(mode="json", exclude_none=True)
     normalized = values.copy()
     for key in ("q", "college", "condition"):
         if key in normalized:
             normalized[key] = normalized[key].lower()
     signature = hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
+    existing = db.query(SavedSearch).filter_by(user_id=user.id, signature=signature).first()
+    if existing:
+        return existing
+    current_count = db.query(SavedSearch).filter_by(user_id=user.id).count()
+    if current_count >= MAX_SAVED_SEARCHES_PER_USER:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Maximum limit of {MAX_SAVED_SEARCHES_PER_USER} saved searches reached. Remove an existing alert first.",
+        )
     insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
     stmt = insert(SavedSearch).values(user_id=user.id, signature=signature, **values)
     db.execute(stmt.on_conflict_do_nothing(index_elements=["user_id", "signature"]))

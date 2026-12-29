@@ -113,15 +113,18 @@ class TransactionOut(BaseModel):
     seller: Optional[BriefUser] = None
     offers: list[OfferOut] = []
     handshake_pin: Optional[str] = None
+    seller_upi_id: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
 
 class RentalExtension(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     days: int = Field(..., ge=1, le=365)
 
 
 class RentalDispute(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     details: str = Field(..., min_length=2, max_length=1700)
 
 

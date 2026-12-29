@@ -16,15 +16,24 @@ depends_on = None
 
 
 def upgrade():
-    op.execute("CREATE EXTENSION IF NOT EXISTS postgis")
-    op.execute("""
-        DO $$
-        BEGIN
-            IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN
-                CREATE EXTENSION IF NOT EXISTS vector;
-            END IF;
-        END $$;
-    """)
+    if op.get_context().dialect.name == "postgresql":
+        op.execute("""
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'extensions') THEN
+                    CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA extensions;
+                ELSE
+                    CREATE EXTENSION IF NOT EXISTS postgis;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN
+                    IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'extensions') THEN
+                        CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;
+                    ELSE
+                        CREATE EXTENSION IF NOT EXISTS vector;
+                    END IF;
+                END IF;
+            END $$;
+        """)
 
     op.create_table(
         "users",

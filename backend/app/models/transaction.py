@@ -51,6 +51,8 @@ class Transaction(Base):
     notes = Column(Text, nullable=True)
     buyer_completed = Column(Boolean, default=False, nullable=False)
     seller_completed = Column(Boolean, default=False, nullable=False)
+    handshake_nonce = Column(String(64), nullable=True)
+    handshake_failed_attempts = Column(Integer, default=0, server_default="0", nullable=False)
 
     # Rental lifecycle tracking
     rental_returned = Column(Boolean, default=False, nullable=False)

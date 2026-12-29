@@ -133,6 +133,8 @@ def ensure_schema_migrations():
                     conn.execute(text("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0"))
                 if "avatar_url" not in cols and len(cols) > 0:
                     conn.execute(text("ALTER TABLE users ADD COLUMN avatar_url VARCHAR"))
+                if "upi_id" not in cols and cols:
+                    conn.execute(text("ALTER TABLE users ADD COLUMN upi_id VARCHAR(120)"))
 
                 prod_result = conn.execute(text("PRAGMA table_info(products)")).fetchall()
                 prod_cols = [r[1] for r in prod_result]
@@ -146,7 +148,7 @@ def ensure_schema_migrations():
                 conn.execute(text("""
                     CREATE TABLE IF NOT EXISTS push_subscriptions (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        user_id INTEGER NOT NULL,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                         endpoint TEXT NOT NULL UNIQUE,
                         p256dh TEXT,
                         auth TEXT,
@@ -154,9 +156,13 @@ def ensure_schema_migrations():
                     )
                 """))
 
-                # Auto-migrate rental fields on transactions
+                # Auto-migrate rental & handshake security fields on transactions
                 tx_result = conn.execute(text("PRAGMA table_info(transactions)")).fetchall()
                 tx_cols = [r[1] for r in tx_result]
+                if "handshake_nonce" not in tx_cols and tx_cols:
+                    conn.execute(text("ALTER TABLE transactions ADD COLUMN handshake_nonce VARCHAR(64)"))
+                if "handshake_failed_attempts" not in tx_cols and tx_cols:
+                    conn.execute(text("ALTER TABLE transactions ADD COLUMN handshake_failed_attempts INTEGER NOT NULL DEFAULT 0"))
                 if "rental_reminder_for" not in tx_cols and tx_cols:
                     conn.execute(text("ALTER TABLE transactions ADD COLUMN rental_reminder_for TIMESTAMP"))
                 if "rental_extension_days" not in tx_cols and tx_cols:
@@ -176,8 +182,8 @@ def ensure_schema_migrations():
                 conn.execute(text("""
                     CREATE TABLE IF NOT EXISTS saved_products (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        user_id INTEGER NOT NULL,
-                        product_id INTEGER NOT NULL,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                         UNIQUE(user_id, product_id)
                     )
@@ -185,6 +191,7 @@ def ensure_schema_migrations():
                 conn.commit()
             # Keep indexes in older SQLite databases aligned with the models.
             index_sqls = [
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower ON users(LOWER(email))",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_confirmed_deal_per_product ON transactions(product_id) WHERE state = 'CONFIRMED'",
                 "CREATE INDEX IF NOT EXISTS ix_products_status_created_at ON products(status, created_at)",
                 "CREATE INDEX IF NOT EXISTS ix_products_status_category ON products(status, category)",

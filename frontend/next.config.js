@@ -15,13 +15,16 @@ const nextConfig = {
     const apiBase = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
     const wsBase = apiBase.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
     const isProd = process.env.NODE_ENV === "production";
+    const supabaseOrigin = process.env.NEXT_PUBLIC_SUPABASE_URL
+      ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).origin
+      : "https://*.supabase.co";
     const csp = [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline'",
+      "script-src 'self'",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' data: https://fonts.gstatic.com",
-      `img-src 'self' data: blob: https: ${apiBase}`,
-      `connect-src 'self' ${apiBase} ${wsBase} https://*.supabase.co https://openlibrary.org https://www.googleapis.com https://tile.openstreetmap.org https://api.mapbox.com https://*.tiles.mapbox.com`,
+      `img-src 'self' data: blob: ${apiBase} ${supabaseOrigin} https://images.unsplash.com https://lh3.googleusercontent.com https://lh4.googleusercontent.com https://lh5.googleusercontent.com https://lh6.googleusercontent.com https://avatars.githubusercontent.com https://tile.openstreetmap.org https://api.mapbox.com https://*.tiles.mapbox.com https://covers.openlibrary.org https://books.google.com`,
+      `connect-src 'self' ${apiBase} ${wsBase} ${supabaseOrigin} https://openlibrary.org https://www.googleapis.com https://tile.openstreetmap.org https://api.mapbox.com https://*.tiles.mapbox.com`,
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'",

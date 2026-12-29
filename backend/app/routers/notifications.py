@@ -218,6 +218,7 @@ async def websocket_notifications(
         return
     auth_token = token
     ticket_identity = None
+    using_cookie = False
     if ticket:
         from app.routers.auth import consume_ws_ticket
         ticket_identity = consume_ws_ticket(ticket)
@@ -227,7 +228,12 @@ async def websocket_notifications(
     elif not auth_token:
         cookie_token = websocket.cookies.get("access_token")
         if cookie_token:
+            using_cookie = True
             auth_token = cookie_token[7:] if cookie_token.startswith("Bearer ") else cookie_token
+
+    if using_cookie and settings.is_prod_env and not origin:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
 
     if not ticket_identity and not auth_token:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)

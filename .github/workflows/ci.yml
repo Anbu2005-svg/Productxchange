@@ -3,6 +3,8 @@ on:
   push:
     branches: [develop, main]
   pull_request:
+permissions:
+  contents: read
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -16,11 +18,13 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg2://productxchange:productxchange@localhost:5432/productxchange
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
         with: { python-version: "3.12" }
       - name: Install dependencies
-        run: pip install -r backend/requirements.txt ruff
+        run: pip install -r backend/requirements-dev.txt
+      - name: Audit Python dependencies for known CVEs
+        run: pip-audit -r backend/requirements.txt
       - name: Lint check with Ruff
         run: ruff check backend/app
       - name: Verify database migrations
@@ -40,7 +44,7 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
         with: { node-version: 24 }
       - run: cd frontend && npm ci && npm audit --audit-level=high && npm test && npm run build

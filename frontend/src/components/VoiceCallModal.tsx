@@ -23,11 +23,37 @@ interface VoiceCallModalProps {
 }
 
 const RING_MS = 60_000;
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
-  { urls: "stun:stun2.l.google.com:19302" },
-];
+
+function getRtcConfig(): { config: RTCConfiguration; relayed: boolean } {
+  const turnUrls = (process.env.NEXT_PUBLIC_TURN_URLS || "")
+    .split(",")
+    .map((u) => u.trim())
+    .filter(Boolean);
+  if (turnUrls.length > 0) {
+    const turnServer: RTCIceServer = { urls: turnUrls };
+    if (process.env.NEXT_PUBLIC_TURN_USERNAME) {
+      turnServer.username = process.env.NEXT_PUBLIC_TURN_USERNAME;
+    }
+    if (process.env.NEXT_PUBLIC_TURN_CREDENTIAL) {
+      turnServer.credential = process.env.NEXT_PUBLIC_TURN_CREDENTIAL;
+    }
+    // Enforce TURN relay-only transport when configured so peers never expose real IP addresses
+    return {
+      config: { iceServers: [turnServer], iceTransportPolicy: "relay" },
+      relayed: true,
+    };
+  }
+  return {
+    config: {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun2.l.google.com:19302" },
+      ],
+    },
+    relayed: false,
+  };
+}
 
 export default function VoiceCallModal({ socket, currentUserId, otherUserName }: VoiceCallModalProps) {
   const [callState, setCallState] = useState<CallState>("idle");
@@ -88,7 +114,8 @@ export default function VoiceCallModal({ socket, currentUserId, otherUserName }:
       return;
     }
     call.stream = stream;
-    const peer = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const { config } = getRtcConfig();
+    const peer = new RTCPeerConnection(config);
     call.peer = peer;
     stream.getTracks().forEach(track => peer.addTrack(track, stream));
     peer.onicecandidate = ({ candidate }) => {
@@ -232,6 +259,7 @@ export default function VoiceCallModal({ socket, currentUserId, otherUserName }:
   }
 
   const incoming = Boolean(active.current?.incomingOffer);
+  const { relayed } = getRtcConfig();
   const formatTime = (s: number) =>
     `${Math.floor(s / 60)
       .toString()
@@ -296,6 +324,13 @@ export default function VoiceCallModal({ socket, currentUserId, otherUserName }:
 
         {/* Error */}
         {error && <p className="mt-2 text-xs text-danger">{error}</p>}
+
+        {/* Peer-to-peer IP privacy notice when TURN relay is not configured */}
+        {!relayed && callState !== "ended" && (
+          <p className="mt-2 text-[11px] text-text-tertiary leading-snug">
+            Direct peer audio call — your network IP may be visible to the other student.
+          </p>
+        )}
 
         {/* Controls */}
         <div className="mt-6 flex items-center justify-center gap-4">

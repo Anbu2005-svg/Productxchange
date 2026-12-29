@@ -2,6 +2,7 @@
 const CACHE_NAME = "px-pwa-v5";
 const STATIC_PRECACHE = [
   "/offline.html",
+  "/offline.js",
   "/manifest.json",
   "/icons/icon.svg",
   "/icons/icon-192x192.png",

@@ -15,8 +15,20 @@ variable "db_username" {
 }
 
 variable "db_password" {
-  description = "Set via TF_VAR_db_password or a secrets manager — never commit a real value."
+  description = "Leave blank (recommended) to use RDS Secrets Manager managed master password; never commit a real value."
+  default     = ""
   sensitive   = true
+}
+
+variable "redis_node_type" {
+  description = "ElastiCache Redis node type for shared multi-task rate limits, OTPs, WS tickets, and pub/sub."
+  default     = "cache.t4g.micro"
+}
+
+variable "enable_alb_deletion_protection" {
+  description = "Prevent accidental deletion of the production Application Load Balancer."
+  type        = bool
+  default     = true
 }
 
 variable "db_instance_class" {
@@ -53,6 +65,11 @@ variable "jwt_secret_arn" {
   default     = ""
 }
 
+variable "handshake_secret_arn" {
+  description = "AWS Secrets Manager ARN containing dedicated HANDSHAKE_SECRET."
+  default     = ""
+}
+
 variable "frontend_origins" {
   description = "Allowed frontend CORS origins."
   type        = list(string)
@@ -68,7 +85,17 @@ variable "supabase_bucket" {
 }
 
 variable "supabase_key_secret_arn" {
-  description = "AWS Secrets Manager ARN containing SUPABASE_KEY."
+  description = "Legacy AWS Secrets Manager ARN containing SUPABASE_KEY."
+  default     = ""
+}
+
+variable "supabase_anon_key_secret_arn" {
+  description = "AWS Secrets Manager ARN containing SUPABASE_ANON_KEY for Auth endpoints."
+  default     = ""
+}
+
+variable "supabase_service_role_key_secret_arn" {
+  description = "AWS Secrets Manager ARN containing server-only SUPABASE_SERVICE_ROLE_KEY for Storage writes/deletes."
   default     = ""
 }
 

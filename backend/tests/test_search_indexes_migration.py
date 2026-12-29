@@ -70,7 +70,8 @@ def test_migration_ast_and_revision_chain():
 
     referenced_parents = {parent for parent in revisions.values() if parent is not None}
     heads = set(revisions) - referenced_parents
-    assert heads == {"0006"}
+    assert len(heads) == 1
+    assert "0006" in revisions and "0007" in heads
 
 
 @pytest.mark.parametrize("dialect_name", ["sqlite", "mysql"])

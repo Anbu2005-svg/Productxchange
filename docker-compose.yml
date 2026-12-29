@@ -33,8 +33,11 @@ services:
     build: ./backend
     env_file: ./backend/.env
     environment:
+      ENV: ${ENV:-production}
+      JWT_SECRET: ${JWT_SECRET:?Set a strong random 32+ char JWT_SECRET in Compose environment or .env}
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-productxchange}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-productxchange}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-["127.0.0.1","::1","localhost","172.16.0.0/12","10.0.0.0/8","192.168.0.0/16"]}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -60,6 +63,7 @@ services:
         API_INTERNAL_BASE: http://backend:8000
     environment:
       NEXT_PUBLIC_API_BASE: ${NEXT_PUBLIC_API_BASE:-http://localhost:8000}
+      API_INTERNAL_BASE: http://backend:8000
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:

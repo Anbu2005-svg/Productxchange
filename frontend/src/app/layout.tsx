@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import "./globals.css";
 import Navbar from "@/components/Navbar";
 import MobileBottomNav from "@/components/MobileBottomNav";
@@ -39,7 +40,10 @@ export const viewport: Viewport = {
   userScalable: true,
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // Reading the per-request CSP nonce opts App Router SSR into dynamic rendering
+  // so Next.js automatically stamps `nonce` on all inline hydration scripts.
+  await headers();
   return (
     <html lang="en" suppressHydrationWarning>
       <head>

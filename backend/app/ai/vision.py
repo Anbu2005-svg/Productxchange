@@ -3,7 +3,8 @@
 Fallback chain (includes only providers with configured credentials):
 1. Custom VISION_API_URL / LLM_API_URL (if set explicitly)
 2. Google AI Studio Gemini (GEMINI_API_KEY): gemini-3.5-flash-lite -> gemini-flash-lite-latest (on 503)
-3. OpenRouter (OPENROUTER_API_KEY): openrouter/free
+3. OpenRouter (OPENROUTER_API_KEY): particle-ai/particle-1:free with native OpenRouter fallback
+   to google/gemma-4-31b-it:free -> google/gemma-4-26b-a4b-it:free
 4. Groq (GROQ_API_KEY): qwen/qwen3.8-27b
 5. OpenAI (OPENAI_API_KEY): gpt-4o-mini
 
@@ -13,6 +14,7 @@ import base64
 import json
 import logging
 import os
+from urllib.parse import urlparse
 import httpx
 
 from app.core.config import settings
@@ -24,7 +26,12 @@ GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
 GEMINI_FALLBACK_MODEL = "gemini-flash-lite-latest"
 
 OPENROUTER_OPENAI_URL = "https://openrouter.ai/api/v1"
-OPENROUTER_DEFAULT_MODEL = "openrouter/free"
+OPENROUTER_DEFAULT_MODEL = "particle-ai/particle-1:free"
+OPENROUTER_FALLBACK_MODELS = (
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+)
+OPENROUTER_TIMEOUT_SECONDS = 18
 
 GROQ_OPENAI_URL = "https://api.groq.com/openai/v1"
 GROQ_DEFAULT_MODEL = "qwen/qwen3.8-27b"
@@ -66,16 +73,24 @@ def chat_completions_url(api_url: str) -> str:
     return f"{base}/v1/chat/completions"
 
 
+def _url_hostname(api_url: str) -> str:
+    try:
+        return (urlparse(api_url).hostname or "").lower()
+    except Exception:
+        return ""
+
+
 def _default_model_for_url(api_url: str) -> str:
-    if "generativelanguage.googleapis.com" in api_url:
+    host = _url_hostname(api_url)
+    if host == "generativelanguage.googleapis.com":
         return GEMINI_DEFAULT_MODEL
-    if "openrouter" in api_url:
+    if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
         return OPENROUTER_DEFAULT_MODEL
-    if "groq" in api_url:
+    if host == "api.groq.com" or host.endswith(".groq.com"):
         return GROQ_DEFAULT_MODEL
-    if "openai.com" in api_url:
+    if host == "api.openai.com" or host.endswith(".openai.com"):
         return OPENAI_DEFAULT_MODEL
-    if "11434" in api_url:
+    if urlparse(api_url).port == 11434:
         return "llama3.2-vision"
     return "Qwen/Qwen3-VL-8B-Instruct"
 
@@ -108,16 +123,19 @@ def resolve_provider_chain(url_var: str, key_var: str, model_var: str) -> list[t
     if explicit_url:
         key = explicit_key
         if not key:
-            if "generativelanguage.googleapis.com" in explicit_url:
+            # Only attach a known provider key when the custom URL's exact hostname matches that provider.
+            # Never forward cloud secret keys (e.g. GEMINI_API_KEY) to unrelated/self-hosted endpoints.
+            host = _url_hostname(explicit_url)
+            if host == "generativelanguage.googleapis.com":
                 key = gemini_key
-            elif "openrouter" in explicit_url:
+            elif host == "openrouter.ai" or host.endswith(".openrouter.ai"):
                 key = openrouter_key
-            elif "groq" in explicit_url:
+            elif host == "api.groq.com" or host.endswith(".groq.com"):
                 key = groq_key
-            elif "openai.com" in explicit_url:
+            elif host == "api.openai.com" or host.endswith(".openai.com"):
                 key = openai_key
             else:
-                key = gemini_key or openrouter_key or groq_key or openai_key
+                key = ""
         _add("custom", explicit_url, key, _default_model_for_url(explicit_url))
 
     if gemini_key:
@@ -175,18 +193,31 @@ def post_chat_completion(
     """POST to one OpenAI-compatible endpoint (retries Gemini once on HTTP 503)."""
     url = chat_completions_url(api_url)
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    r = httpx.post(url, json={"model": model, "messages": messages}, headers=headers, timeout=timeout)
+    payload: dict = {"model": model, "messages": messages, "temperature": 0.2}
+    req_timeout = timeout
+
+    if "openrouter.ai" in api_url:
+        headers["HTTP-Referer"] = settings.frontend_link("").rstrip("/")
+        headers["X-Title"] = settings.PROJECT_NAME
+        req_timeout = min(timeout, OPENROUTER_TIMEOUT_SECONDS)
+        if not _cfg("OPENROUTER_MODEL"):
+            fallbacks = [m for m in OPENROUTER_FALLBACK_MODELS if m != model]
+            if fallbacks:
+                payload["models"] = fallbacks
+
+    r = httpx.post(url, json=payload, headers=headers, timeout=req_timeout)
     if (
         r.status_code == 503
-        and "generativelanguage.googleapis.com" in api_url
+        and _url_hostname(api_url) == "generativelanguage.googleapis.com"
         and model != GEMINI_FALLBACK_MODEL
     ):
         logger.warning("Gemini model %s returned 503; retrying with %s", model, GEMINI_FALLBACK_MODEL)
+        retry_payload = {**payload, "model": GEMINI_FALLBACK_MODEL}
         r = httpx.post(
             url,
-            json={"model": GEMINI_FALLBACK_MODEL, "messages": messages},
+            json=retry_payload,
             headers=headers,
-            timeout=timeout,
+            timeout=req_timeout,
         )
     r.raise_for_status()
     return r

@@ -36,6 +36,26 @@ export function clearLegacyTokens() {
   } catch {}
 }
 
+export function clearUserLocalStorage() {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem("px_new_listing_draft_v2");
+    localStorage.removeItem("px_pending_signup");
+    if (typeof localStorage.length === "number" && typeof localStorage.key === "function") {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("px_upi_seller_")) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {}
+}
+
 export function setToken() {
   if (typeof window === "undefined") return;
   invalidateClientCaches();
@@ -63,11 +83,13 @@ export function removeToken() {
   invalidateClientCaches();
   deleteCookie(TOKEN_KEY);
   clearLegacyTokens();
+  clearUserLocalStorage();
 }
 
 export async function logout() {
   const response = await fetch(`${API_BASE}/auth/logout`, {
     method: "POST",
+    headers: { "X-Requested-With": "XMLHttpRequest" },
     credentials: "include",
     keepalive: true,
   });
@@ -75,33 +97,57 @@ export async function logout() {
   removeToken();
 }
 
+const SAFE_UPLOAD_PATH_RE = /^\/uploads\/[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$/i;
+
 export function resolveImageUrl(url?: string | null): string {
   if (!url) return "";
-  if (url.startsWith("blob:")) return url;
-  // Only allow relative URLs (same-origin) and the API base
-  if (url.startsWith("/uploads/") || url.startsWith("/")) {
-    return `${API_BASE}${url.startsWith("/") ? "" : "/"}${url}`;
+  const trimmed = url.trim();
+  if (!trimmed || /[\r\n\x00\\]/.test(trimmed)) return "";
+  if (trimmed.startsWith("blob:")) return trimmed;
+  // Strictly allow only safe /uploads/<filename> paths (never arbitrary /api/... routes)
+  if (SAFE_UPLOAD_PATH_RE.test(trimmed)) {
+    return `${API_BASE}${trimmed}`;
   }
-  if (url.startsWith("http://") || url.startsWith("https://")) {
-    // Only allow URLs from the API base domain or known CDN domains
+  if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
     try {
-      const parsed = new URL(url);
-      const apiHost = new URL(PUBLIC_API_BASE).hostname;
-      const allowedHosts = [
-        apiHost,
-        "s3.amazonaws.com",
-        "s3.ap-south-1.amazonaws.com",
-        "supabase.co",
+      const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) return "";
+      const host = parsed.hostname.toLowerCase();
+      const apiHost = new URL(PUBLIC_API_BASE).hostname.toLowerCase();
+      const configuredSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
+      const configuredSupabaseHost = configuredSupabaseUrl
+        ? new URL(configuredSupabaseUrl).hostname.toLowerCase()
+        : "";
+
+      if (host === apiHost && SAFE_UPLOAD_PATH_RE.test(parsed.pathname)) {
+        return trimmed;
+      }
+      if (parsed.protocol !== "https:") return "";
+      if (configuredSupabaseHost) {
+        if (host === configuredSupabaseHost && parsed.pathname.startsWith("/storage/v1/object/public/")) {
+          return trimmed;
+        }
+      } else if (
+        host.endsWith(".supabase.co") &&
+        parsed.pathname.startsWith("/storage/v1/object/public/")
+      ) {
+        return trimmed;
+      }
+      const allowedExternalHosts = [
         "images.unsplash.com",
-        "unsplash.com",
+        "lh3.googleusercontent.com",
+        "lh4.googleusercontent.com",
+        "lh5.googleusercontent.com",
+        "lh6.googleusercontent.com",
+        "avatars.githubusercontent.com",
       ];
-      if (allowedHosts.some(h => parsed.hostname === h || parsed.hostname.endsWith(`.${h}`))) {
-        return url;
+      if (allowedExternalHosts.includes(host)) {
+        return trimmed;
       }
     } catch {}
-    return ""; // Block unknown external URLs
+    return ""; // Block unknown external or cross-tenant URLs
   }
-  return ""; // Block data:, javascript:, and other schemes
+  return ""; // Block data:, javascript:, and arbitrary relative paths
 }
 
 function escapeXml(unsafe: string): string {
@@ -131,6 +177,7 @@ export async function api(path: string, options: RequestInit = {}) {
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
 
   const headers: Record<string, string> = {
+    "X-Requested-With": "XMLHttpRequest",
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
     ...(options.headers as Record<string, string> | undefined),
   };
@@ -364,6 +411,7 @@ export type Transaction = {
   rental_due_date?: string | null;
   rental_extension_days?: number | null;
   handshake_pin?: string | null;
+  seller_upi_id?: string | null;
   created_at: string;
   updated_at: string;
   product?: Product | null;
@@ -378,6 +426,7 @@ export type User = {
   full_name?: string | null;
   avatar_url?: string | null;
   phone?: string | null;
+  upi_id?: string | null;
   college?: string | null;
   is_verified: boolean;
   is_admin: boolean;
@@ -396,7 +445,7 @@ export async function uploadAvatar(file: File): Promise<{ avatar_url: string }> 
   return res;
 }
 
-export async function updateProfile(data: { full_name?: string; college?: string }): Promise<User> {
+export async function updateProfile(data: { full_name?: string; college?: string; upi_id?: string }): Promise<User> {
   const updated = await api("/auth/me", {
     method: "PATCH",
     body: JSON.stringify(data),
@@ -486,10 +535,11 @@ export async function compressImage(
         ctx.drawImage(img, 0, 0, width, height);
         canvas.toBlob(
           (blob) => {
-            if (!blob || blob.size >= file.size) {
-              resolve(file); // Keep original if compression didn't reduce size
+            if (!blob || blob.size > 5 * 1024 * 1024) {
+              resolve(file);
               return;
             }
+            // Always return the canvas-reencoded JPEG so client-side EXIF GPS metadata is stripped
             const compressedFile = new File([blob], file.name.replace(/\.[^.]+$/, ".jpg"), {
               type: "image/jpeg",
               lastModified: Date.now(),

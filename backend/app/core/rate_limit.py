@@ -1,3 +1,5 @@
+from functools import lru_cache
+import ipaddress
 import logging
 import time
 from uuid import uuid4
@@ -69,17 +71,59 @@ def _prune_expired_rate_store(now: float):
             _local_rate_store.pop(k, None)
 
 
+@lru_cache(maxsize=64)
+def _parse_trusted_proxy_networks(entries: tuple[str, ...]) -> tuple[frozenset[str], tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]]:
+    """Pre-parse exact hostnames/IPs and CIDR subnets for O(1) exact + CIDR matching."""
+    literals: set[str] = set()
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for raw in entries:
+        item = raw.strip()
+        if not item:
+            continue
+        if "/" in item:
+            try:
+                networks.append(ipaddress.ip_network(item, strict=False))
+                continue
+            except ValueError:
+                pass
+        else:
+            try:
+                ip_obj = ipaddress.ip_address(item)
+                literals.add(str(ip_obj))
+                networks.append(ipaddress.ip_network(ip_obj))
+                continue
+            except ValueError:
+                pass
+        literals.add(item)
+    return frozenset(literals), tuple(networks)
+
+
+def is_trusted_proxy(ip_str: str, trusted_entries: set[str]) -> bool:
+    """Return True if ip_str matches an exact trusted host/IP or falls within a trusted CIDR subnet."""
+    candidate = (ip_str or "").strip()
+    if not candidate:
+        return False
+    literals, networks = _parse_trusted_proxy_networks(tuple(sorted(trusted_entries)))
+    if candidate in literals:
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    return any(ip_obj in net for net in networks)
+
+
 def get_client_ip(request: Request) -> str:
-    """Extract client IP, honoring the rightmost untrusted X-Forwarded-For hop from a trusted proxy."""
+    """Extract client IP, honoring the rightmost untrusted X-Forwarded-For hop from a trusted proxy or CIDR."""
     direct_ip = request.client.host if request.client else "unknown"
-    # Only honor X-Forwarded-For if direct peer is trusted
+    # Only honor X-Forwarded-For if direct peer matches a trusted proxy IP or CIDR
     trusted = TRUSTED_PROXIES | set(settings.TRUSTED_PROXIES)
-    if direct_ip in trusted:
+    if is_trusted_proxy(direct_ip, trusted):
         forwarded = request.headers.get("X-Forwarded-For")
         if forwarded:
             hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
             for hop in reversed(hops):
-                if hop not in trusted:
+                if not is_trusted_proxy(hop, trusted):
                     return hop
             if hops:
                 return hops[-1]

@@ -132,12 +132,19 @@ def test_push_endpoint_ssrf_ip_ranges():
             _validate_push_endpoint(bad_endpoint)
 
 
-def test_safe_image_url_supabase():
-    """Verify Supabase Storage URLs are accepted while attacker external domains are rejected."""
+def test_safe_image_url_supabase(monkeypatch):
+    """Verify only configured Supabase project/bucket URLs are accepted while cross-tenant and attacker domains are rejected."""
+    from app.core.config import settings
     from app.routers.products import _is_safe_image_url
+
+    monkeypatch.setattr(settings, "SUPABASE_URL", "https://xyzcompany.supabase.co")
+    monkeypatch.setattr(settings, "SUPABASE_BUCKET", "products")
 
     assert _is_safe_image_url("https://xyzcompany.supabase.co/storage/v1/object/public/products/item1.jpg")
     assert _is_safe_image_url("/uploads/item1.png")
+    # Cross-tenant Supabase projects and wrong buckets must be rejected
+    assert not _is_safe_image_url("https://evil-tenant.supabase.co/storage/v1/object/public/products/item1.jpg")
+    assert not _is_safe_image_url("https://xyzcompany.supabase.co/storage/v1/object/public/other-bucket/item1.jpg")
     # Arbitrary phishing / exploit sites must be rejected
     assert not _is_safe_image_url("https://malicious-phishing-site.com/image.jpg")
     assert not _is_safe_image_url("javascript:alert(1)")
@@ -172,11 +179,15 @@ def test_user_update_phone_forbidden():
         UserUpdate(full_name="Student", is_admin=True)
 
 
-def test_product_image_angles_validation():
+def test_product_image_angles_validation(monkeypatch):
     """Verify ProductCreate and ProductUpdate schemas reject unapproved 3D angle faces or untrusted URLs."""
+    from app.core.config import settings
     from app.schemas.product import ProductCreate
     from app.models.product import TransactionType
     from pydantic import ValidationError
+
+    monkeypatch.setattr(settings, "SUPABASE_URL", "https://company.supabase.co")
+    monkeypatch.setattr(settings, "SUPABASE_BUCKET", "products")
 
     # Invalid angle face name
     with pytest.raises(ValidationError):
@@ -198,6 +209,17 @@ def test_product_image_angles_validation():
             latitude=12.97,
             longitude=77.59,
             image_angles={"front": "javascript:alert(1)"}
+        )
+
+    # Cross-tenant Supabase URL rejected
+    with pytest.raises(ValidationError):
+        ProductCreate(
+            title="Laptop",
+            category="Electronics",
+            transaction_type=TransactionType.BUY,
+            latitude=12.97,
+            longitude=77.59,
+            image_angles={"front": "https://attacker.supabase.co/storage/v1/object/public/products/back.jpg"}
         )
 
     # Valid angle

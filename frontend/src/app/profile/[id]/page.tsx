@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   api,
+  compressImage,
   getCurrentUserCached,
   resolveImageUrl,
   uploadAvatar,
@@ -157,7 +158,8 @@ export default function UserProfilePage() {
 
     setUploadingAvatar(true);
     try {
-      const res = await uploadAvatar(file);
+      const prepared = await compressImage(file, 800, 800, 0.85);
+      const res = await uploadAvatar(prepared);
       showToast("Profile avatar updated", "success");
       if (data) {
         setData({

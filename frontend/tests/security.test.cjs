@@ -50,6 +50,68 @@ test("browser requests use first-party cookies and erase legacy tokens", async (
   await assert.rejects(client.logout(), /Sign-out/);
 });
 
+test("resolveImageUrl blocks arbitrary relative routes, S3 wildcards, and logout scrubs shared-device state", () => {
+  const stored = new Map([
+    ["px_auth_token", "old"],
+    ["px_theme", "dark"],
+    ["px_new_listing_draft_v2", "{\"pickup_area\":\"Hostel B Room 204\"}"],
+    ["px_pending_signup", "{\"email\":\"student@college.edu\"}"],
+    ["px_upi_seller_42", "attacker@upi"],
+  ]);
+  const cookies = [];
+  const context = {
+    exports: {},
+    process: {
+      env: {
+        NEXT_PUBLIC_API_BASE: "https://api.example.org",
+        NEXT_PUBLIC_SUPABASE_URL: "https://myproj.supabase.co",
+      },
+    },
+    window: { location: new URL("https://market.example.com") },
+    document: { set cookie(value) { cookies.push(value); } },
+    localStorage: {
+      get length() { return stored.size; },
+      key: (i) => Array.from(stored.keys())[i] ?? null,
+      removeItem: (key) => stored.delete(key),
+      setItem: (key, value) => stored.set(key, value),
+      getItem: (key) => stored.get(key),
+    },
+    URL,
+  };
+  const js = ts.transpileModule(source("src/lib/api.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  vm.runInNewContext(js.outputText, context);
+  const client = context.exports;
+
+  // Image URL allowlist checks
+  assert.equal(client.resolveImageUrl("/uploads/item_1.jpg"), "/api/uploads/item_1.jpg");
+  assert.equal(client.resolveImageUrl("/chat/conversations/1/messages"), "");
+  assert.equal(client.resolveImageUrl("/admin/export/users"), "");
+  assert.equal(client.resolveImageUrl("https://evil-bucket.s3.amazonaws.com/pixel.jpg"), "");
+  assert.equal(client.resolveImageUrl("https://other-tenant.supabase.co/storage/v1/object/public/products/a.jpg"), "");
+  assert.equal(
+    client.resolveImageUrl("https://myproj.supabase.co/storage/v1/object/public/products/a.jpg"),
+    "https://myproj.supabase.co/storage/v1/object/public/products/a.jpg"
+  );
+  assert.equal(
+    client.resolveImageUrl("https://lh3.googleusercontent.com/a/avatar-photo"),
+    "https://lh3.googleusercontent.com/a/avatar-photo"
+  );
+
+  // removeToken scrubs sensitive shared-device localStorage keys while preserving theme preference
+  client.removeToken();
+  assert.deepEqual([...stored], [["px_theme", "dark"]]);
+});
+
+test("next.config.js CSP removes unsafe-inline scripts and wildcard https img-src", async () => {
+  const nextConfig = require("../next.config.js");
+  const headerEntries = await nextConfig.headers();
+  const csp = headerEntries[0].headers.find((h) => h.key === "Content-Security-Policy").value;
+  assert.ok(!csp.includes("script-src 'self' 'unsafe-inline'"), "script-src must not allow unsafe-inline");
+  assert.ok(!/img-src[^;]*\shttps:(?:\s|;|$)/.test(csp), "img-src must not allow wildcard https:");
+});
+
 test("only public static files are cached and old private caches are purged", async () => {
   const events = {};
   const writes = [];

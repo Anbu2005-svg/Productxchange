@@ -16,7 +16,7 @@ interface UpiPaymentModalProps {
   dealId: number | string;
   productTitle?: string;
   isSeller?: boolean;
-  onUpiIdSaved?: (upiId: string) => void;
+  onUpiIdSaved?: (upiId: string) => void | Promise<void>;
 }
 
 export default function UpiPaymentModal({
@@ -32,10 +32,16 @@ export default function UpiPaymentModal({
 }: UpiPaymentModalProps) {
   const [upiId, setUpiId] = useState(defaultUpiId || "");
   const [copied, setCopied] = useState(false);
-  const [editMode, setEditMode] = useState(!defaultUpiId);
+  const [editMode, setEditMode] = useState(isSeller && !defaultUpiId);
+  const [saving, setSaving] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [qrError, setQrError] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    setUpiId(defaultUpiId || "");
+    setEditMode(isSeller && !defaultUpiId);
+  }, [defaultUpiId, isSeller, dealId, isOpen]);
 
   const isVpaValid = useMemo(() => isValidUpiId(upiId), [upiId]);
 
@@ -85,11 +91,15 @@ export default function UpiPaymentModal({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleSaveUpi = (e?: React.FormEvent) => {
+  const handleSaveUpi = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (isVpaValid) {
-      if (onUpiIdSaved) onUpiIdSaved(upiId.trim());
+    if (!isSeller || !isVpaValid) return;
+    setSaving(true);
+    try {
+      if (onUpiIdSaved) await onUpiIdSaved(upiId.trim().toLowerCase());
       setEditMode(false);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -115,15 +125,15 @@ export default function UpiPaymentModal({
           </div>
         </div>
 
-        {/* UPI ID Configuration / Display */}
-        {editMode ? (
+        {/* UPI ID Configuration (Seller-only) / Server-Verified Display (Buyer) */}
+        {isSeller && editMode ? (
           <form onSubmit={handleSaveUpi} className="space-y-2 rounded-md border border-border bg-surface p-3 text-xs">
             <Input
-              label={isSeller ? "Your UPI ID / VPA" : "Seller's UPI ID / VPA"}
+              label="Your verified UPI ID / VPA"
               placeholder="e.g. name@okhdfcbank or 9876543210@paytm"
               value={upiId}
               onChange={(e) => setUpiId(e.target.value.trim())}
-              helperText="Supported: @okhdfcbank, @okicici, @paytm, @ybl, @upi, @ibl, etc."
+              helperText="Stored on your authenticated account and shown read-only to confirmed buyers."
               required
             />
             {!isVpaValid && upiId.length > 2 && (
@@ -135,15 +145,19 @@ export default function UpiPaymentModal({
                   Cancel
                 </Button>
               )}
-              <Button type="submit" variant="primary" size="sm" disabled={!isVpaValid}>
-                {isSeller ? "Save My UPI ID" : "Confirm UPI ID"}
+              <Button type="submit" variant="primary" size="sm" disabled={!isVpaValid || saving} loading={saving}>
+                Save My UPI ID
               </Button>
             </div>
           </form>
+        ) : !isSeller && !isVpaValid ? (
+          <div className="rounded-md border border-warning/30 bg-warning-subtle p-3 text-xs text-warning leading-relaxed">
+            <strong>Seller UPI ID not yet configured.</strong> For your safety against payment diversion, only the seller&apos;s account-verified UPI ID is accepted here. Ask the seller to add their UPI ID in their ProductXchange profile or deal QR card, or pay in person at the meetup.
+          </div>
         ) : (
           <div className="flex items-center justify-between rounded-md border border-border bg-surface p-3 text-xs">
             <div>
-              <div className="text-text-tertiary">Payee UPI ID</div>
+              <div className="text-text-tertiary">Verified Payee UPI ID</div>
               <div className="font-mono text-sm font-semibold text-text mt-0.5">{upiId}</div>
             </div>
             <div className="flex items-center gap-1.5">
@@ -151,9 +165,11 @@ export default function UpiPaymentModal({
                 {copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
                 <span>{copied ? "Copied" : "Copy"}</span>
               </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => setEditMode(true)}>
-                Change
-              </Button>
+              {isSeller && (
+                <Button type="button" variant="ghost" size="sm" onClick={() => setEditMode(true)}>
+                  Change
+                </Button>
+              )}
             </div>
           </div>
         )}

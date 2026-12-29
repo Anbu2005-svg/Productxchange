@@ -71,6 +71,7 @@ resource "aws_lb" "this" {
   internal                   = false
   load_balancer_type         = "application"
   drop_invalid_header_fields = true
+  enable_deletion_protection = var.enable_alb_deletion_protection
   security_groups            = [aws_security_group.alb.id]
   subnets                    = module.vpc.public_subnets
 }
@@ -125,7 +126,8 @@ resource "aws_lb_listener" "https" {
   }
 }
 
-resource "aws_lb_listener_rule" "api" {
+# AWS ALB supports at most 5 path_pattern values per listener rule; split exact collection & subpath routes cleanly.
+resource "aws_lb_listener_rule" "api_core" {
   listener_arn = aws_lb_listener.https.arn
   priority     = 100
 
@@ -136,7 +138,55 @@ resource "aws_lb_listener_rule" "api" {
 
   condition {
     path_pattern {
-      values = ["/auth/*", "/products/*", "/transactions/*", "/chat/*", "/notifications/*", "/saved-searches/*", "/ai/*", "/uploads/*", "/reviews/*", "/reports/*", "/admin/*", "/health"]
+      values = ["/auth/*", "/products", "/products/*", "/transactions", "/transactions/*"]
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "api_social" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 101
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.backend.arn
+  }
+
+  condition {
+    path_pattern {
+      values = ["/chat/*", "/notifications", "/notifications/*", "/saved-searches", "/saved-searches/*"]
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "api_trust_and_media" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 102
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.backend.arn
+  }
+
+  condition {
+    path_pattern {
+      values = ["/reviews", "/reviews/*", "/reports", "/reports/*", "/users/*"]
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "api_admin_and_ops" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 103
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.backend.arn
+  }
+
+  condition {
+    path_pattern {
+      values = ["/ai/*", "/uploads/*", "/admin/*", "/health"]
     }
   }
 }
@@ -171,7 +221,10 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
       Resource = compact([
         var.db_url_secret_arn,
         var.jwt_secret_arn,
+        var.handshake_secret_arn,
         var.supabase_key_secret_arn,
+        var.supabase_anon_key_secret_arn,
+        var.supabase_service_role_key_secret_arn,
         var.redis_url_secret_arn,
       ])
     }]
@@ -202,20 +255,29 @@ resource "aws_ecs_task_definition" "backend" {
     name  = "backend"
     image = var.backend_image
     portMappings = [{ containerPort = 8000 }]
-    environment = [
-      { name = "ENV", value = "production" },
-      { name = "STORAGE_BACKEND", value = "supabase" },
-      { name = "SUPABASE_URL", value = var.supabase_url },
-      { name = "SUPABASE_BUCKET", value = var.supabase_bucket },
-      { name = "CORS_ORIGINS", value = jsonencode(var.frontend_origins) },
-      { name = "TRUSTED_PROXIES", value = jsonencode(var.trusted_proxies) },
-    ]
+    environment = concat(
+      [
+        { name = "ENV", value = "production" },
+        { name = "STORAGE_BACKEND", value = "supabase" },
+        { name = "SUPABASE_URL", value = var.supabase_url },
+        { name = "SUPABASE_BUCKET", value = var.supabase_bucket },
+        { name = "AUTH_COOKIE_SAMESITE", value = "lax" },
+        { name = "CORS_ORIGINS", value = jsonencode(var.frontend_origins) },
+        { name = "TRUSTED_PROXIES", value = jsonencode(var.trusted_proxies) },
+      ],
+      var.redis_url_secret_arn == "" ? [
+        { name = "REDIS_URL", value = "rediss://${aws_elasticache_replication_group.redis.primary_endpoint_address}:6379/0" }
+      ] : []
+    )
     secrets = concat(
       [
         { name = "DATABASE_URL", valueFrom = var.db_url_secret_arn },
         { name = "JWT_SECRET", valueFrom = var.jwt_secret_arn },
-        { name = "SUPABASE_KEY", valueFrom = var.supabase_key_secret_arn },
       ],
+      var.handshake_secret_arn != "" ? [{ name = "HANDSHAKE_SECRET", valueFrom = var.handshake_secret_arn }] : [],
+      var.supabase_key_secret_arn != "" ? [{ name = "SUPABASE_KEY", valueFrom = var.supabase_key_secret_arn }] : [],
+      var.supabase_anon_key_secret_arn != "" ? [{ name = "SUPABASE_ANON_KEY", valueFrom = var.supabase_anon_key_secret_arn }] : [],
+      var.supabase_service_role_key_secret_arn != "" ? [{ name = "SUPABASE_SERVICE_ROLE_KEY", valueFrom = var.supabase_service_role_key_secret_arn }] : [],
       var.redis_url_secret_arn != "" ? [{ name = "REDIS_URL", valueFrom = var.redis_url_secret_arn }] : []
     )
     logConfiguration = {
@@ -264,7 +326,8 @@ resource "aws_ecs_task_definition" "frontend" {
     image = var.frontend_image
     portMappings = [{ containerPort = 3000 }]
     environment = [
-      { name = "NEXT_PUBLIC_API_BASE", value = "https://${aws_lb.this.dns_name}" }
+      # Runtime proxy destination for Next.js /api/* rewrites (NEXT_PUBLIC_API_BASE is baked at Docker build time)
+      { name = "API_INTERNAL_BASE", value = "https://${aws_lb.this.dns_name}" }
     ]
     logConfiguration = {
       logDriver = "awslogs"

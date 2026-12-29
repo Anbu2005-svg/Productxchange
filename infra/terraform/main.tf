@@ -6,6 +6,15 @@ terraform {
       version = "~> 5.0"
     }
   }
+  # Configure an encrypted remote S3 backend before applying to production so Terraform state
+  # is never stored unencrypted on local disks:
+  # backend "s3" {
+  #   bucket         = "productxchange-tfstate-<account-id>"
+  #   key            = "prod/terraform.tfstate"
+  #   region         = "ap-south-1"
+  #   encrypt        = true
+  #   dynamodb_table = "productxchange-tflock"
+  # }
 }
 
 provider "aws" {
@@ -24,9 +33,27 @@ module "vpc" {
 }
 
 resource "aws_ecr_repository" "backend" {
-  name = "${var.project_name}-backend"
+  name                 = "${var.project_name}-backend"
+  image_tag_mutability = "IMMUTABLE"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+
+  encryption_configuration {
+    encryption_type = "AES256"
+  }
 }
 
 resource "aws_ecr_repository" "frontend" {
-  name = "${var.project_name}-frontend"
+  name                 = "${var.project_name}-frontend"
+  image_tag_mutability = "IMMUTABLE"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+
+  encryption_configuration {
+    encryption_type = "AES256"
+  }
 }

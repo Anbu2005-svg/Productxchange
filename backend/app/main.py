@@ -52,7 +52,10 @@ async def check_request_origin(request: Request, call_next):
     origin = request.headers.get("origin")
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         allowed_origins = {o.rstrip("/") for o in settings.CORS_ORIGINS}
-        if settings.is_dev_env or os.getenv("PYTEST_CURRENT_TEST"):
+        # Only trust loopback/testserver base URL in explicit dev/test mode (never arbitrary Host headers)
+        if os.getenv("PYTEST_CURRENT_TEST") or (
+            settings.is_dev_env and request.url.hostname in {"localhost", "127.0.0.1", "testserver"}
+        ):
             allowed_origins.add(str(request.base_url).rstrip("/"))
         normalized_origin = origin.rstrip("/") if origin else None
         if normalized_origin and normalized_origin not in allowed_origins:
@@ -61,12 +64,23 @@ async def check_request_origin(request: Request, call_next):
             if request.headers.get("sec-fetch-site") == "cross-site":
                 return PlainTextResponse("Request origin is not allowed", status_code=403)
             referer = request.headers.get("referer")
+            ref_origin = ""
             if referer:
                 from urllib.parse import urlsplit
                 parts = urlsplit(referer)
                 ref_origin = f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
                 if ref_origin and ref_origin not in allowed_origins:
                     return PlainTextResponse("Request origin is not allowed", status_code=403)
+            # Defense-in-depth CSRF check in production for cookie-authenticated mutations when Origin/Referer are stripped
+            if (
+                settings.is_prod_env
+                and request.cookies.get("access_token")
+                and not request.headers.get("authorization")
+                and not ref_origin
+                and request.headers.get("sec-fetch-site") != "same-origin"
+                and (request.headers.get("x-requested-with") or "").lower() != "xmlhttprequest"
+            ):
+                return PlainTextResponse("Missing request origin or anti-CSRF header", status_code=403)
     return await call_next(request)
 
 
@@ -76,12 +90,14 @@ RATE_LIMIT_RULES = {
     "/auth/register/send-otp": (5, 60),  # 5 email verification codes / minute per IP
     "/auth/supabase": (15, 60),          # 15 Supabase token verifications / minute per IP
     "/auth/register": (10, 60),          # 10 registrations / minute per IP
-    "/auth/login": (25, 60),          # 25 login requests / minute per IP
-    "/auth/otp/request": (5, 60),     # 5 OTP requests / minute per IP (prevents SMS toll fraud)
-    "/auth/users/": (30, 60),         # 30 profile lookups / minute per IP (anti-scraping)
-    "/ai/suggest-listing": (20, 60),  # 20 AI suggestions / minute per IP
-    "/reports": (10, 60),             # 10 reports / minute per IP (prevents moderation spam)
-    "/chat/conversations": (60, 60),  # 60 chat requests / minute per IP (anti-polling-DDoS)
+    "/auth/login": (25, 60),             # 25 login requests / minute per IP
+    "/auth/reset-password": (10, 600),   # 10 password reset attempts / 10 minutes per IP
+    "/auth/otp/request": (5, 60),        # 5 OTP requests / minute per IP (prevents SMS toll fraud)
+    "/auth/otp/verify": (15, 300),       # 15 OTP verification attempts / 5 minutes per IP
+    "/auth/users/": (30, 60),            # 30 profile lookups / minute per IP (anti-scraping)
+    "/ai/suggest-listing": (20, 60),     # 20 AI suggestions / minute per IP
+    "/reports": (10, 60),                # 10 reports / minute per IP (prevents moderation spam)
+    "/chat/conversations": (60, 60),     # 60 chat requests / minute per IP (anti-polling-DDoS)
 }
 
 @app.middleware("http")
@@ -102,11 +118,26 @@ async def rate_limiting_middleware(request: Request, call_next):
     return await call_next(request)
 
 
+_PRIVATE_CORP_PREFIXES = (
+    "/auth/",
+    "/transactions/",
+    "/chat/",
+    "/admin/",
+    "/notifications/",
+    "/saved-searches/",
+    "/ai/",
+    "/reviews",
+    "/reports",
+    "/users/",
+)
+
+
 # Security Headers Middleware (registered after rate limiter so 429/403 responses receive headers too)
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response: Response = await call_next(request)
-    if not request.url.path.startswith("/uploads/") and "cache-control" not in response.headers:
+    path = request.url.path
+    if not path.startswith("/uploads/") and "cache-control" not in response.headers:
         response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -114,7 +145,10 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=()"
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
-    response.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+    if "cross-origin-resource-policy" not in response.headers:
+        is_private_path = path.startswith(_PRIVATE_CORP_PREFIXES)
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin" if is_private_path else "cross-origin"
+
     # Dynamic connect-src including configured CORS origins and their WebSocket equivalents
     is_dev = settings.is_dev_env
     allowed_connect = ["'self'"]
@@ -129,18 +163,32 @@ async def add_security_headers(request: Request, call_next):
         if ws_origin not in allowed_connect:
             allowed_connect.append(ws_origin)
 
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; "
-        "img-src 'self' data: https: blob:; "
-        "script-src 'self' 'unsafe-inline'; "
-        "style-src 'self' 'unsafe-inline'; "
-        "font-src 'self' data:; "
-        "object-src 'none'; "
-        "base-uri 'self'; "
-        "form-action 'self'; "
-        f"connect-src {' '.join(allowed_connect)}; "
-        "frame-ancestors 'none';"
-    )
+    if is_dev and path in ("/docs", "/redoc"):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "img-src 'self' data: https:; "
+            "script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "font-src 'self' data:; "
+            "object-src 'none'; "
+            "base-uri 'self'; "
+            "form-action 'self'; "
+            f"connect-src {' '.join(allowed_connect)}; "
+            "frame-ancestors 'none';"
+        )
+    else:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "img-src 'self' data: blob:; "
+            "script-src 'none'; "
+            "style-src 'none'; "
+            "font-src 'self'; "
+            "object-src 'none'; "
+            "base-uri 'none'; "
+            "form-action 'none'; "
+            f"connect-src {' '.join(allowed_connect)}; "
+            "frame-ancestors 'none';"
+        )
     if settings.is_prod_env:
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
     return response

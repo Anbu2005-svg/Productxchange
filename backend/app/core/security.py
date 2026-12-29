@@ -61,12 +61,21 @@ def _token_blacklist_id(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+ALLOWED_OAUTH_AVATAR_HOSTS = {
+    "lh3.googleusercontent.com",
+    "lh4.googleusercontent.com",
+    "lh5.googleusercontent.com",
+    "lh6.googleusercontent.com",
+    "avatars.githubusercontent.com",
+}
+
+
 def is_safe_image_url(url: str) -> bool:
-    """Allows only local /uploads/ filenames or configured Supabase Storage public object URLs."""
+    """Allows only local /uploads/ filenames or the configured Supabase Storage project & bucket public URLs."""
     if not url or not isinstance(url, str) or len(url) > 512:
         return False
     u = url.strip()
-    if "\n" in u or "\r" in u or "\x00" in u:
+    if "\n" in u or "\r" in u or "\x00" in u or "\\" in u:
         return False
     if u.startswith("/uploads/"):
         filename = u[len("/uploads/"):]
@@ -74,14 +83,41 @@ def is_safe_image_url(url: str) -> bool:
     if u.startswith("https://"):
         from urllib.parse import urlparse
         parsed = urlparse(u)
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            return False
         hostname = (parsed.hostname or "").lower()
         path = parsed.path or ""
+        if ".." in path.split("/"):
+            return False
         configured_host = (urlparse(settings.SUPABASE_URL).hostname or "").lower() if settings.SUPABASE_URL else ""
-        is_supabase_host = bool(hostname) and (
-            hostname.endswith(".supabase.co") or (configured_host and hostname == configured_host)
-        )
-        if is_supabase_host and path.startswith("/storage/v1/object/public/"):
-            return bool(re.search(r"\.(jpg|jpeg|png|webp)$", path, re.IGNORECASE))
+        # Pin strictly to the configured Supabase project host (never allow arbitrary third-party *.supabase.co tenants)
+        if not configured_host or hostname != configured_host:
+            return False
+        bucket = (settings.SUPABASE_BUCKET or "products").strip("/")
+        expected_prefix = f"/storage/v1/object/public/{bucket}/"
+        if path.startswith(expected_prefix):
+            object_key = path[len(expected_prefix):]
+            return bool(re.match(r"^[a-zA-Z0-9/_-]+\.(jpg|jpeg|png|webp)$", object_key))
+    return False
+
+
+def is_safe_oauth_avatar_url(url: Optional[str]) -> bool:
+    """Validate OAuth-provided avatar URLs against configured image storage or trusted IdP photo hosts."""
+    if not url or not isinstance(url, str) or len(url) > 512:
+        return False
+    u = url.strip()
+    if "\n" in u or "\r" in u or "\x00" in u or "\\" in u:
+        return False
+    if is_safe_image_url(u):
+        return True
+    if u.startswith("https://"):
+        from urllib.parse import urlparse
+        parsed = urlparse(u)
+        if parsed.username or parsed.password:
+            return False
+        hostname = (parsed.hostname or "").lower()
+        if hostname in ALLOWED_OAUTH_AVATAR_HOSTS and parsed.path and ".." not in parsed.path.split("/"):
+            return True
     return False
 
 

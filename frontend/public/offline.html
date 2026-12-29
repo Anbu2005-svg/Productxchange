@@ -164,7 +164,7 @@
       Cached campus listings, your active deals, and saved handshake PINs remain available offline on this device.
     </p>
 
-    <button class="btn-primary" onclick="checkConnection()">
+    <button id="retry-btn" class="btn-primary" type="button">
       Retry connection
     </button>
 
@@ -174,24 +174,6 @@
     </div>
   </div>
 
-  <script>
-    function checkConnection() {
-      if (navigator.onLine) {
-        window.location.reload();
-      } else {
-        const btn = document.querySelector('.btn-primary');
-        const orig = btn.textContent;
-        btn.textContent = 'Still offline...';
-        setTimeout(() => { btn.textContent = orig; }, 1500);
-      }
-    }
-
-    window.addEventListener('online', () => {
-      document.querySelector('.status-badge span:last-child').textContent = 'Reconnecting...';
-      setTimeout(() => {
-        window.location.reload();
-      }, 500);
-    });
-  </script>
+  <script src="/offline.js" defer></script>
 </body>
 </html>

@@ -80,17 +80,23 @@ def test_service_worker_structure():
 
 
 def test_offline_page_structure():
-    """Verify offline fallback page is self-contained with no remote dependencies."""
+    """Verify offline fallback page is self-contained with CSP-safe external script and no remote dependencies."""
     offline_path = os.path.join(PUBLIC_DIR, "offline.html")
+    offline_js_path = os.path.join(PUBLIC_DIR, "offline.js")
     assert os.path.exists(offline_path), "offline.html must exist in frontend/public"
+    assert os.path.exists(offline_js_path), "offline.js must exist in frontend/public"
 
     with open(offline_path, "r", encoding="utf-8") as f:
         html = f.read()
+    with open(offline_js_path, "r", encoding="utf-8") as f:
+        js = f.read()
 
     assert "You Are Offline" in html
     assert "viewport-fit=cover" in html
-    assert "checkConnection" in html
-    assert "window.addEventListener('online'" in html or 'window.addEventListener("online"' in html
+    assert 'src="/offline.js"' in html
+    assert "onclick=" not in html
+    assert "checkConnection" in js
+    assert "window.addEventListener('online'" in js or 'window.addEventListener("online"' in js
 
 
 def test_png_icons_validity():

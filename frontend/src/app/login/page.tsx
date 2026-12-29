@@ -22,10 +22,11 @@ function LoginForm() {
   const searchParams = useSearchParams();
   const { showToast } = useToast();
 
-  const resetTokenParam = searchParams.get("reset_token");
+  const resetTokenQueryParam = searchParams.get("reset_token");
 
   // Mode: "login" | "forgot" | "reset"
   const [mode, setMode] = useState<"login" | "forgot" | "reset">("login");
+  const [resetToken, setResetToken] = useState<string | null>(null);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -37,45 +38,54 @@ function LoginForm() {
   const [googleLoading, setGoogleLoading] = useState(false);
 
   useEffect(() => {
-    if (resetTokenParam) {
-      setMode("reset");
-      return;
-    }
-
-    if (typeof window !== "undefined" && window.location.hash) {
-      const hashParams = new URLSearchParams(window.location.hash.substring(1));
-      const accessToken = hashParams.get("access_token");
-      const hashError = hashParams.get("error_description") || hashParams.get("error");
-      if (hashError) {
-        setError(hashError);
-        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    if (typeof window !== "undefined") {
+      const hashParams = window.location.hash
+        ? new URLSearchParams(window.location.hash.substring(1))
+        : null;
+      const hashResetToken = hashParams?.get("reset_token");
+      const tokenFromUrl = hashResetToken || resetTokenQueryParam;
+      if (tokenFromUrl) {
+        setResetToken(tokenFromUrl);
+        setMode("reset");
+        // Immediately scrub reset_token from URL/history so it never leaks in Referer or bookmarks
+        window.history.replaceState(null, "", window.location.pathname);
         return;
       }
-      if (accessToken) {
-        window.history.replaceState(null, "", window.location.pathname + window.location.search);
-        setGoogleLoading(true);
-        api("/auth/supabase/oauth-login", {
-          method: "POST",
-          body: JSON.stringify({ supabase_access_token: accessToken }),
-        })
-          .then(() => {
-            setToken();
-            showToast("Signed in with Google", "success");
-            const redirect = getSafeRedirectUrl(searchParams.get("redirect"));
-            window.location.replace(redirect);
+
+      if (hashParams) {
+        const accessToken = hashParams.get("access_token");
+        const hashError = hashParams.get("error_description") || hashParams.get("error");
+        if (hashError) {
+          setError(hashError);
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          return;
+        }
+        if (accessToken) {
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          setGoogleLoading(true);
+          api("/auth/supabase/oauth-login", {
+            method: "POST",
+            body: JSON.stringify({ supabase_access_token: accessToken }),
           })
-          .catch((err: any) => {
-            setError(err.message || "Google sign-in failed");
-            setGoogleLoading(false);
-          });
-        return;
+            .then(() => {
+              setToken();
+              showToast("Signed in with Google", "success");
+              const redirect = getSafeRedirectUrl(searchParams.get("redirect"));
+              window.location.replace(redirect);
+            })
+            .catch((err: any) => {
+              setError(err.message || "Google sign-in failed");
+              setGoogleLoading(false);
+            });
+          return;
+        }
       }
     }
 
     if (getToken()) {
       router.replace("/");
     }
-  }, [resetTokenParam, router, searchParams, showToast]);
+  }, [resetTokenQueryParam, router, searchParams, showToast]);
 
   async function handleGoogleSignIn() {
     setError(null);
@@ -174,8 +184,9 @@ function LoginForm() {
     try {
       await api("/auth/reset-password", {
         method: "POST",
-        body: JSON.stringify({ token: resetTokenParam, new_password: newPassword }),
+        body: JSON.stringify({ token: resetToken, new_password: newPassword }),
       });
+      setResetToken(null);
       showToast("Password updated. Please sign in with your new password.", "success");
       setMode("login");
       setSuccessMsg("Password reset successfully. You can now log in.");

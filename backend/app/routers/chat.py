@@ -3,13 +3,13 @@ import logging
 from typing import Optional
 import json
 import time
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, Query, status
 from sqlalchemy import or_, and_
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.config import settings
-from app.core.security import get_current_user, decode_session, session_user_query, is_safe_image_url
+from app.core.security import get_current_user, decode_session, session_user_query, is_safe_image_url, sanitize_text
 from app.core.rate_limit import rate_limit_dependency, check_rate_limit
 from app.core.websocket import manager
 from app.models.user import User
@@ -228,17 +228,75 @@ def get_conversation_details(
     }
 
 
+_DISALLOWED_FETCH_DESTS = {"image", "audio", "video", "object", "embed", "script", "style"}
+_ALLOWED_SDP_TYPES = {"offer", "answer", "pranswer", "rollback"}
+
+
+def _sanitize_webrtc_sdp(raw_sdp: object) -> Optional[dict]:
+    if not isinstance(raw_sdp, dict):
+        return None
+    sdp_type = raw_sdp.get("type")
+    sdp_text = raw_sdp.get("sdp")
+    if sdp_type not in _ALLOWED_SDP_TYPES or not isinstance(sdp_text, str) or len(sdp_text) > 12000:
+        return None
+    return {"type": sdp_type, "sdp": sdp_text}
+
+
+def _sanitize_webrtc_candidate(raw_candidate: object) -> Optional[dict]:
+    if not isinstance(raw_candidate, dict):
+        return None
+    cand = raw_candidate.get("candidate")
+    if not isinstance(cand, str) or len(cand) > 1024:
+        return None
+    cleaned: dict = {"candidate": cand}
+    sdp_mid = raw_candidate.get("sdpMid")
+    if isinstance(sdp_mid, str) and len(sdp_mid) <= 64:
+        cleaned["sdpMid"] = sdp_mid
+    mline = raw_candidate.get("sdpMLineIndex")
+    if isinstance(mline, int) and not isinstance(mline, bool) and 0 <= mline <= 32:
+        cleaned["sdpMLineIndex"] = mline
+    ufrag = raw_candidate.get("usernameFragment")
+    if isinstance(ufrag, str) and len(ufrag) <= 64:
+        cleaned["usernameFragment"] = ufrag
+    return cleaned
+
+
+@router.post("/conversations/{conversation_id}/read")
+def mark_conversation_read(
+    conversation_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Explicit POST endpoint to mark incoming conversation messages as read."""
+    convo = db.query(Conversation).filter(Conversation.id == conversation_id).first()
+    if not convo or user.id not in (convo.user_a_id, convo.user_b_id):
+        raise HTTPException(status_code=403, detail="Not part of this conversation")
+
+    updated = db.query(Message).filter(
+        Message.conversation_id == conversation_id,
+        Message.sender_id != user.id,
+        Message.read == False,  # noqa: E712
+    ).update({"read": True}, synchronize_session=False)
+    db.commit()
+    return {"marked_read": updated}
+
+
 @router.get(
     "/conversations/{conversation_id}/messages",
     dependencies=[Depends(rate_limit_dependency(max_requests=60, window_seconds=60))],
 )
 def get_messages(
     conversation_id: int,
+    request: Request,
     skip: int = 0,
     limit: int = 100,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    # Reject subresource loads (e.g., <img src="/api/chat/conversations/1/messages">) to prevent GET side effects
+    if (request.headers.get("sec-fetch-dest") or "").lower() in _DISALLOWED_FETCH_DESTS:
+        raise HTTPException(status_code=403, detail="Direct subresource access to chat messages is forbidden")
+
     convo = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     if not convo or user.id not in (convo.user_a_id, convo.user_b_id):
         raise HTTPException(status_code=403, detail="Not part of this conversation")
@@ -337,6 +395,7 @@ async def websocket_chat(
         return
     auth_token = token
     ticket_identity = None
+    using_cookie = False
     if ticket:
         from app.routers.auth import consume_ws_ticket
         ticket_identity = consume_ws_ticket(ticket)
@@ -346,7 +405,13 @@ async def websocket_chat(
     elif not auth_token:
         cookie_token = websocket.cookies.get("access_token")
         if cookie_token:
+            using_cookie = True
             auth_token = cookie_token[7:] if cookie_token.startswith("Bearer ") else cookie_token
+
+    # Require an explicit allowed Origin header in production when authenticating via cookie (CSWSH defense)
+    if using_cookie and settings.is_prod_env and not origin:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
 
     if not ticket_identity and not auth_token:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
@@ -503,10 +568,16 @@ async def websocket_chat(
                     "sender_id": user_id,
                     "signal": signal,
                 }
-                if "sdp" in data and isinstance(data["sdp"], dict):
-                    forward_payload["sdp"] = data["sdp"]
-                if "candidate" in data and isinstance(data["candidate"], dict):
-                    forward_payload["candidate"] = data["candidate"]
+                if "sdp" in data:
+                    safe_sdp = _sanitize_webrtc_sdp(data["sdp"])
+                    if safe_sdp is None:
+                        continue
+                    forward_payload["sdp"] = safe_sdp
+                if "candidate" in data:
+                    safe_cand = _sanitize_webrtc_candidate(data["candidate"])
+                    if safe_cand is None:
+                        continue
+                    forward_payload["candidate"] = safe_cand
                 if isinstance(data.get("call_id"), str) and len(data["call_id"]) <= 64:
                     forward_payload["call_id"] = data["call_id"]
                 if isinstance(data.get("remaining_ms"), int):
@@ -530,11 +601,17 @@ async def websocket_chat(
                 recent_msg_count = 1
                 last_msg_time = now
 
-            content = (data.get("content") or "").strip().replace("\x00", "")
-            if not content:
+            raw_content = data.get("content")
+            if not isinstance(raw_content, str):
                 continue
-            if len(content) > MAX_WS_MESSAGE_LENGTH:
+            raw_content = raw_content.strip().replace("\x00", "")
+            if not raw_content:
+                continue
+            if len(raw_content) > MAX_WS_MESSAGE_LENGTH:
                 await websocket.send_text(json.dumps({"error": f"Message exceeds maximum length of {MAX_WS_MESSAGE_LENGTH} characters."}))
+                continue
+            content = sanitize_text(raw_content) or ""
+            if not content:
                 continue
 
             image_url = data.get("image_url")
