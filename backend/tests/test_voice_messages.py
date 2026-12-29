@@ -3,7 +3,9 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
+from app.core.config import settings
 from app.core.media import MAX_VOICE_NOTE_BYTES, validate_audio_bytes
+from app.core.voice_crypto import VOICE_ENVELOPE_PREFIX, decrypt_voice_bytes, encrypt_voice_bytes, is_encrypted_voice_bytes
 from app.models.message import VoiceNote
 
 
@@ -93,6 +95,14 @@ def test_voice_note_upload_stream_range_and_security_headers(
     assert play.headers["content-security-policy"] == "default-src 'none'; sandbox"
     assert play.headers["accept-ranges"] == "bytes"
     assert play.headers["content-disposition"] == 'inline; filename="voice-note.webm"'
+
+    # Verify stored DB payload is AES-256-GCM ciphertext (never raw WebM plaintext)
+    stored_vn = db.query(VoiceNote).filter_by(id=vn_id).one()
+    stored_raw = bytes(stored_vn.audio_bytes)
+    assert is_encrypted_voice_bytes(stored_raw)
+    assert stored_raw.startswith(VOICE_ENVELOPE_PREFIX)
+    assert stored_raw != audio_bytes
+    assert b"webm" not in stored_raw[:64].lower()
 
     # HTTP Range 206 seeking & 416 invalid range
     part = client.get(
@@ -253,3 +263,85 @@ def test_migration_0008_voice_notes_rls_and_revokes(monkeypatch):
     assert "REVOKE ALL ON TABLE public.voice_notes FROM PUBLIC" in joined
     assert "ARRAY['anon', 'authenticated']" in joined
     assert mod.down_revision == "0007"
+
+
+def test_voice_note_aes256gcm_unique_nonces_aad_tamper_and_key_rotation(
+    client, db, user_a, user_b, auth_headers_a, auth_headers_b, monkeypatch
+):
+    import pytest
+
+    monkeypatch.setattr(settings, "VOICE_ENCRYPTION_KEY", "unit-test-dedicated-voice-key-32bytes-minimum-xyz")
+    plaintext = _make_webm(180)
+    ct1 = encrypt_voice_bytes(plaintext, conversation_id=10, message_id=20)
+    ct2 = encrypt_voice_bytes(plaintext, conversation_id=10, message_id=20)
+    # Unique random 12-byte nonce ensures identical clips never produce identical ciphertext
+    assert ct1 != ct2
+    assert decrypt_voice_bytes(ct1, 10, 20, "audio/webm") == plaintext
+
+    # AAD binds ciphertext to exact (conversation_id, message_id)
+    with pytest.raises(ValueError):
+        decrypt_voice_bytes(ct1, 99, 20, "audio/webm")
+    with pytest.raises(ValueError):
+        decrypt_voice_bytes(ct1, 10, 99, "audio/webm")
+
+    # Any 1-bit tamper in ciphertext/tag/nonce fails closed
+    tampered = bytearray(ct1)
+    tampered[-1] ^= 0x01
+    with pytest.raises(ValueError):
+        decrypt_voice_bytes(bytes(tampered), 10, 20, "audio/webm")
+
+    # Truncated envelope fails closed
+    with pytest.raises(ValueError):
+        decrypt_voice_bytes(VOICE_ENVELOPE_PREFIX + b"\x00" * 10, 10, 20, "audio/webm")
+
+    # Wrong key fails closed
+    monkeypatch.setattr(settings, "VOICE_ENCRYPTION_KEY", "different-voice-key-32bytes-minimum-abcdef123456")
+    with pytest.raises(ValueError):
+        decrypt_voice_bytes(ct1, 10, 20, "audio/webm")
+
+    # Malicious non-encrypted HTML stored in DB fails closed
+    with pytest.raises(ValueError):
+        decrypt_voice_bytes(b"<html><script>alert(1)</script></html>" + b"x" * 40, 10, 20, "audio/webm")
+
+    # End-to-end API returns clean generic 500 if stored ciphertext is tampered in DB
+    cid = _start_convo(client, auth_headers_a, user_b.id)
+    up = client.post(
+        f"/chat/conversations/{cid}/voice",
+        headers=auth_headers_a,
+        files={"file": ("voice.webm", plaintext, "audio/webm")},
+        data={"duration_seconds": "6"},
+    )
+    assert up.status_code == 200
+    vn_id = up.json()["voice_note"]["id"]
+    vn = db.query(VoiceNote).filter_by(id=vn_id).one()
+    corrupted = bytearray(bytes(vn.audio_bytes))
+    corrupted[-1] ^= 0xFF
+    vn.audio_bytes = bytes(corrupted)
+    db.commit()
+
+    bad = client.get(f"/chat/conversations/{cid}/voice/{vn_id}", headers=auth_headers_b)
+    assert bad.status_code == 500
+    assert bad.json()["detail"] == "Unable to decrypt voice message."
+
+
+def test_voice_note_max_2mb_encrypts_and_streams_cleanly(
+    client, db, user_a, user_b, auth_headers_a, auth_headers_b, monkeypatch
+):
+    monkeypatch.setattr(settings, "VOICE_ENCRYPTION_KEY", "dedicated-max-size-voice-key-32bytes-minimum-1234")
+    cid = _start_convo(client, auth_headers_a, user_b.id)
+    payload = _make_webm(MAX_VOICE_NOTE_BYTES)
+    up = client.post(
+        f"/chat/conversations/{cid}/voice",
+        headers=auth_headers_a,
+        files={"file": ("max.webm", payload, "audio/webm")},
+        data={"duration_seconds": "120"},
+    )
+    assert up.status_code == 200, up.text
+    vn_id = up.json()["voice_note"]["id"]
+    assert up.json()["voice_note"]["size_bytes"] == MAX_VOICE_NOTE_BYTES
+    vn = db.query(VoiceNote).filter_by(id=vn_id).one()
+    # Ciphertext envelope adds 6-byte prefix + 12-byte nonce + 16-byte GCM tag = 34 bytes
+    assert len(bytes(vn.audio_bytes)) == MAX_VOICE_NOTE_BYTES + 34
+    play = client.get(f"/chat/conversations/{cid}/voice/{vn_id}", headers=auth_headers_b)
+    assert play.status_code == 200
+    assert play.content == payload

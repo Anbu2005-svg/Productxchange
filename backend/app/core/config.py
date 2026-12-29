@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     # Auth
     JWT_SECRET: str = "CHANGE_ME_IN_PRODUCTION"
     HANDSHAKE_SECRET: str = ""
+    VOICE_ENCRYPTION_KEY: str = ""
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
     AUTH_COOKIE_SAMESITE: str = "lax"  # First-party /api proxy uses Lax; override to "none" only for deliberate cross-site deployments
@@ -174,6 +175,22 @@ if settings.is_prod_env and (
     or len(set(settings.JWT_SECRET)) < 8
 ):
     raise ValueError("CRITICAL SECURITY ERROR: Insecure or default JWT_SECRET detected! Set a random 32+ character secret.")
+
+# Validate dedicated VOICE_ENCRYPTION_KEY when supplied; otherwise warn that voice notes fall back to HKDF(JWT_SECRET)
+if settings.VOICE_ENCRYPTION_KEY.strip():
+    if settings.is_prod_env and (
+        settings.VOICE_ENCRYPTION_KEY.strip() in _INSECURE_JWT_SECRETS
+        or len(settings.VOICE_ENCRYPTION_KEY.strip()) < 32
+        or len(set(settings.VOICE_ENCRYPTION_KEY.strip())) < 8
+    ):
+        raise ValueError(
+            "CRITICAL SECURITY ERROR: Insecure VOICE_ENCRYPTION_KEY detected! Set a random 32+ character secret."
+        )
+elif settings.is_prod_env:
+    _config_logger.warning(
+        "SECURITY WARNING: VOICE_ENCRYPTION_KEY is not set; voice messages use an HKDF-derived fallback from JWT_SECRET. "
+        "Set a dedicated VOICE_ENCRYPTION_KEY so JWT_SECRET rotation never prevents decrypting older voice notes."
+    )
 
 # Normalize relative sqlite paths to always point to backend/productxchange.db
 if settings.DATABASE_URL in ("sqlite:///./productxchange.db", "sqlite:///productxchange.db"):

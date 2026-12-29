@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, load_only
 from app.core.database import get_db
 from app.core.config import settings
 from app.core.media import MAX_VOICE_NOTE_BYTES, MAX_VOICE_NOTE_SECONDS, audio_ext_for_mime, validate_audio_bytes
+from app.core.voice_crypto import decrypt_voice_bytes, encrypt_voice_bytes
 from app.core.security import get_current_user, decode_session, session_user_query, is_safe_image_url, sanitize_text
 from app.core.rate_limit import rate_limit_dependency, check_rate_limit
 from app.core.websocket import manager
@@ -448,6 +449,7 @@ async def upload_voice_message(
     db.add(msg)
     db.flush()
 
+    encrypted_audio = encrypt_voice_bytes(content, conversation_id, msg.id)
     vn = VoiceNote(
         conversation_id=conversation_id,
         sender_id=user.id,
@@ -455,7 +457,7 @@ async def upload_voice_message(
         content_type=canonical_mime,
         duration_seconds=safe_duration,
         size_bytes=len(content),
-        audio_bytes=content,
+        audio_bytes=encrypted_audio,
     )
     db.add(vn)
 
@@ -505,7 +507,16 @@ def stream_voice_message(
     if not vn:
         raise HTTPException(status_code=404, detail="Voice message not found")
 
-    audio_data = bytes(vn.audio_bytes)
+    try:
+        audio_data = decrypt_voice_bytes(
+            bytes(vn.audio_bytes),
+            conversation_id=vn.conversation_id,
+            message_id=vn.message_id,
+            expected_mime=vn.content_type,
+        )
+    except ValueError as exc:
+        logger.error("Failed to decrypt voice note %s in conversation %s: %s", voice_id, conversation_id, exc)
+        raise HTTPException(status_code=500, detail="Unable to decrypt voice message.") from exc
     total_size = len(audio_data)
     ext = audio_ext_for_mime(vn.content_type)
     base_headers = {
