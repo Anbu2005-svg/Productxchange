@@ -60,6 +60,18 @@ class ResetPasswordRequest(BaseModel):
         return validate_password_strength(v)
 
 
+class SupabaseResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    supabase_access_token: str = Field(..., min_length=20, max_length=4096)
+    new_password: str = Field(..., min_length=8, max_length=72)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password_complexity(cls, v: str) -> str:
+        from app.core.security import validate_password_strength
+        return validate_password_strength(v)
+
+
 router = APIRouter(prefix="/auth", tags=["auth"])
 logger = logging.getLogger("productxchange.auth")
 
@@ -688,6 +700,12 @@ def supabase_oauth_login(payload: SupabaseTokenRequest, response: Response, db: 
             user = db.query(User).filter(func.lower(User.email) == clean_email).first()
             if not user or user.is_blocked_flag:
                 raise HTTPException(status_code=403, detail="Account is unavailable.")
+            if not user.is_verified:
+                user.password_hash = hash_password(secrets.token_urlsafe(32))
+                user.session_version = (user.session_version or 0) + 1
+                user.is_verified = True
+                user.verification_method = user.verification_method or "google_oauth"
+                db.commit()
 
     token = create_access_token(subject=str(user.id), session_version=user.session_version)
     _set_auth_cookie(response, token)
@@ -1267,14 +1285,15 @@ def forgot_password(request: Request, payload: ForgotPasswordRequest, db: Sessio
         "exp": datetime.now(timezone.utc) + timedelta(minutes=30),
     }
     reset_token = jwt.encode(token_payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
-    # Use URL fragment (#reset_token=...) so tokens are never sent in HTTP requests, proxy logs, or Referer headers
-    reset_url = settings.frontend_link(f"/login#reset_token={reset_token}")
+    # Use URL fragment (#reset_token=...) so tokens are never sent in HTTP requests, proxy logs, or Referer headers.
+    # ?reset=1 is a non-sensitive flag letting signed-in users bypass the /login redirect in proxy.ts.
+    reset_url = settings.frontend_link(f"/login?reset=1#reset_token={reset_token}")
     sent = send_password_reset_email(user.email, user.full_name or "Student", reset_url)
 
     # Fallback to Supabase Auth recovery email when SMTP is disabled in live environments
     if not sent and not os.getenv("PYTEST_CURRENT_TEST") and settings.SUPABASE_URL and settings.supabase_auth_key:
         try:
-            safe_redirect = _get_safe_redirect_url(settings.frontend_link("/login"), "/login")
+            safe_redirect = _get_safe_redirect_url(settings.frontend_link("/login?reset=1"), "/login?reset=1")
             recover_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/recover?redirect_to={quote(safe_redirect, safe='')}"
             httpx.post(
                 recover_url,
@@ -1328,6 +1347,33 @@ def reset_password(request: Request, payload: ResetPasswordRequest, db: Session 
     })
     if updated != 1:
         raise HTTPException(status_code=400, detail="This reset link has already been used.")
+    db.commit()
+    return {"message": "Password reset successfully. You may now log in with your new password."}
+
+
+@router.post("/supabase/reset-password")
+def supabase_reset_password(request: Request, payload: SupabaseResetPasswordRequest, db: Session = Depends(get_db)):
+    client_ip = get_client_ip(request)
+    allowed, retry_after = check_rate_limit(f"reset_pw:{client_ip}", 10, 600)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many password reset attempts. Please try again in {retry_after} seconds.",
+        )
+
+    sb_user = _verify_supabase_user_token(payload.supabase_access_token)
+    clean_email = sb_user["email"].strip().lower()
+    user = db.query(User).filter(func.lower(User.email) == clean_email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    if user.is_blocked_flag:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is suspended. Please contact administrator.",
+        )
+
+    user.password_hash = hash_password(payload.new_password)
+    user.session_version = (user.session_version or 0) + 1
     db.commit()
     return {"message": "Password reset successfully. You may now log in with your new password."}
 

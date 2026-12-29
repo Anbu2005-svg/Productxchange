@@ -52,7 +52,7 @@ resource "aws_db_instance" "postgres" {
   vpc_security_group_ids      = [aws_security_group.db.id]
   publicly_accessible         = false
   skip_final_snapshot         = false
-  final_snapshot_identifier   = "${var.project_name}-final-snapshot"
+  final_snapshot_identifier   = "${var.project_name}-${var.environment}-final-snapshot"
   backup_retention_period     = 7
   deletion_protection         = true
 
@@ -62,8 +62,8 @@ resource "aws_db_instance" "postgres" {
   }
 }
 
-# After the instance is up, connect once and run:
-#   CREATE EXTENSION IF NOT EXISTS postgis;
-#   CREATE EXTENSION IF NOT EXISTS vector;
-# (Alembic's initial migration does this automatically on first `alembic upgrade head`
-# against this instance, as long as the DB user has rds_superuser — RDS grants this by default.)
+# After the instance is up:
+# 1. Create a Secrets Manager secret referenced by `var.db_url_secret_arn` with the full SQLAlchemy URI:
+#      postgresql+psycopg2://<user>:<password>@<rds-endpoint>:5432/productxchange?sslmode=require
+#    (RDS manage_master_user_password stores JSON {username,password}, not a DATABASE_URL URI.)
+# 2. Run `alembic upgrade head` (creates postgis/vector extensions if the DB user has rds_superuser).

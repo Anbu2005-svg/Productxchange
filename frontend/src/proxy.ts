@@ -63,7 +63,13 @@ export function proxy(request: NextRequest) {
   }
 
   // Authenticated user attempting to visit login/register -> redirect to homepage
-  if (token && isPublicPath && !request.nextUrl.searchParams.has("reset_token")) {
+  // (allow ?reset=1 or ?reset_token= so signed-in users can complete password recovery)
+  if (
+    token &&
+    isPublicPath &&
+    !request.nextUrl.searchParams.has("reset_token") &&
+    !request.nextUrl.searchParams.has("reset")
+  ) {
     return NextResponse.redirect(new URL("/", request.url));
   }
 

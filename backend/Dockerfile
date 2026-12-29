@@ -1,4 +1,4 @@
-FROM python:3.12-slim AS builder
+FROM python:3.12.16-slim-bookworm AS builder
 
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements.txt
 
-FROM python:3.12-slim AS runner
+FROM python:3.12.16-slim-bookworm AS runner
 
 WORKDIR /app
 ENV ENV=production \

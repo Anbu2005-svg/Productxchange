@@ -5,6 +5,7 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import {
   api,
+  compressImage,
   getCurrentUserCached,
   getWebSocketUrl,
   Transaction,
@@ -682,13 +683,15 @@ export default function DealsPage() {
                         {!tx.rental_returned && (
                           <label>
                             Upload condition photo (JPEG)
-                            <input type="file" accept="image/jpeg" onChange={(event) => {
-                              const file = event.currentTarget.files?.[0];
+                            <input type="file" accept="image/jpeg" onChange={async (event) => {
+                              const input = event.currentTarget;
+                              const file = input.files?.[0];
+                              input.value = "";
                               if (!file) return;
+                              const compressed = await compressImage(file, 1600, 1600, 0.82);
                               const body = new FormData();
-                              body.append("file", file);
+                              body.append("file", compressed);
                               void rentalAction(tx.id, "condition-photo", body, "Condition photo uploaded");
-                              event.currentTarget.value = "";
                             }} />
                           </label>
                         )}

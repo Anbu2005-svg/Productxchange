@@ -196,7 +196,8 @@ def post_chat_completion(
     payload: dict = {"model": model, "messages": messages, "temperature": 0.2}
     req_timeout = timeout
 
-    if "openrouter.ai" in api_url:
+    host = _url_hostname(api_url)
+    if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
         headers["HTTP-Referer"] = settings.frontend_link("").rstrip("/")
         headers["X-Title"] = settings.PROJECT_NAME
         req_timeout = min(timeout, OPENROUTER_TIMEOUT_SECONDS)
@@ -271,5 +272,13 @@ def analyze_image(image_bytes: bytes) -> dict:
     r = post_chat_with_fallback("VISION_API_URL", "VISION_API_KEY", "VISION_MODEL", messages, timeout=30)
     if r is None:
         return {}
-    text = r.json()["choices"][0]["message"]["content"]
+    try:
+        data = r.json()
+    except ValueError:
+        return {}
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices:
+        return {}
+    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+    text = message.get("content") if isinstance(message, dict) else None
     return parse_json_object(text)

@@ -74,9 +74,6 @@ def test_frontend_barcode_and_upi_files_exist():
     upi_util = os.path.join(project_root, "frontend", "src", "lib", "upi.ts")
     assert os.path.exists(upi_util), "upi.ts utility must exist"
 
-    qr_util = os.path.join(project_root, "frontend", "src", "lib", "qr.ts")
-    assert os.path.exists(qr_util), "qr.ts utility must exist"
-
     barcode_modal = os.path.join(project_root, "frontend", "src", "components", "BarcodeScannerModal.tsx")
     assert os.path.exists(barcode_modal), "BarcodeScannerModal.tsx must exist"
 

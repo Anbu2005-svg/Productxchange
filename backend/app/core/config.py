@@ -187,7 +187,11 @@ elif settings.DATABASE_URL.startswith("postgresql://") and not settings.DATABASE
     settings.DATABASE_URL = settings.DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 # Ensure SSL requirement for cloud-hosted PostgreSQL (Supabase, Neon, AWS)
-if ("supabase" in settings.DATABASE_URL or "neon.tech" in settings.DATABASE_URL) and "sslmode=" not in settings.DATABASE_URL:
+if (
+    "supabase" in settings.DATABASE_URL
+    or "neon.tech" in settings.DATABASE_URL
+    or "rds.amazonaws.com" in settings.DATABASE_URL
+) and "sslmode=" not in settings.DATABASE_URL:
     delimiter = "&" if "?" in settings.DATABASE_URL else "?"
     settings.DATABASE_URL = f"{settings.DATABASE_URL}{delimiter}sslmode=require"
 

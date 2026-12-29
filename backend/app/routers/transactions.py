@@ -232,7 +232,7 @@ def verify_handshake(
         )
 
     expected_pin = _compute_handshake_pin(tx.id, tx.handshake_nonce)
-    if not secrets.compare_digest(payload.pin.strip(), expected_pin):
+    if not secrets.compare_digest(payload.pin.strip().encode("utf-8"), expected_pin.encode("utf-8")):
         tx.handshake_failed_attempts = (tx.handshake_failed_attempts or 0) + 1
         if tx.handshake_failed_attempts >= MAX_HANDSHAKE_FAILURES:
             from app.routers.notifications import create_notification

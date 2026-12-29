@@ -28,10 +28,15 @@ function timeAgo(dateStr: string): string {
 
 function getSafeNotificationLink(link: string | null): string | null {
   if (!link || typeof link !== "string") return null;
-  if (link.startsWith("/") && !link.startsWith("//") && !link.startsWith("/\\")) {
-    return link;
+  if (/[\u0000-\u001f\u007f\\]/.test(link)) return null;
+  if (!link.startsWith("/") || link.startsWith("//")) return null;
+  try {
+    const parsed = new URL(link, "https://app.local");
+    if (parsed.origin !== "https://app.local") return null;
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 function getNotificationIcon(type: string) {

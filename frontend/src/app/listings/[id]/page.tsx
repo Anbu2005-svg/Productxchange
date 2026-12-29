@@ -158,14 +158,14 @@ export default function ListingDetailPage() {
 
     setStartingChat(true);
     try {
-      const convo = await api("/chat/conversations/start", {
-        method: "POST",
-        body: JSON.stringify({
-          recipient_id: product.seller_id,
-          product_id: product.id,
-        }),
+      const params = new URLSearchParams({
+        other_user_id: String(product.seller_id),
+        product_id: String(product.id),
       });
-      router.push(`/chat/${convo.id}`);
+      const convo = await api(`/chat/conversations/start?${params.toString()}`, {
+        method: "POST",
+      });
+      router.push(`/chat/${convo.conversation_id}`);
     } catch (e: any) {
       showToast(e.message || "Failed to start conversation", "error");
     } finally {

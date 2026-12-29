@@ -45,9 +45,9 @@ variable "frontend_image" {
   default     = ""
 }
 
-variable "jwt_secret" {
-  description = "Set via TF_VAR_jwt_secret or Secrets Manager — never commit a real value."
-  sensitive   = true
+variable "api_internal_base" {
+  description = "Optional override for Next.js server-side /api/* proxy destination (defaults to VPC Cloud Map http://backend.<project>.local:8000)."
+  default     = ""
 }
 
 variable "acm_certificate_arn" {
@@ -56,12 +56,12 @@ variable "acm_certificate_arn" {
 }
 
 variable "db_url_secret_arn" {
-  description = "AWS Secrets Manager ARN containing DATABASE_URL."
+  description = "AWS Secrets Manager ARN containing a full DATABASE_URL URI (postgresql+psycopg2://... with sslmode=require). Note: RDS manage_master_user_password stores JSON {username,password}, not a URI."
   default     = ""
 }
 
 variable "jwt_secret_arn" {
-  description = "AWS Secrets Manager ARN containing JWT_SECRET."
+  description = "AWS Secrets Manager ARN containing JWT_SECRET (32+ random chars)."
   default     = ""
 }
 

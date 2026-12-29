@@ -90,10 +90,11 @@ class ProductUpdate(BaseModel):
     category: Optional[str] = Field(None, max_length=60)
     condition: Optional[str] = Field(None, max_length=50)
     price: Optional[float] = Field(None, ge=0.0, le=10000000.0)
+    pickup_area: Optional[str] = Field(None, max_length=150)
     has_3d: Optional[bool] = None
     image_angles: Optional[dict] = None
 
-    @field_validator("title", "description", mode="before")
+    @field_validator("title", "description", "pickup_area", mode="before")
     @classmethod
     def sanitize_strings(cls, v):
         if isinstance(v, str):

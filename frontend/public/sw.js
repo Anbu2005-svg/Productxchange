@@ -115,10 +115,17 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const rawUrl = event.notification.data?.url || "/deals";
-  const targetUrl =
-    typeof rawUrl === "string" && rawUrl.startsWith("/") && !rawUrl.startsWith("//") && !rawUrl.startsWith("/\\")
-      ? rawUrl
-      : "/deals";
+  let targetUrl = "/deals";
+  if (typeof rawUrl === "string" && !/[\u0000-\u001f\u007f\\]/.test(rawUrl) && rawUrl.startsWith("/") && !rawUrl.startsWith("//")) {
+    try {
+      const parsed = new URL(rawUrl, self.location.origin);
+      if (parsed.origin === self.location.origin) {
+        targetUrl = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      }
+    } catch {
+      targetUrl = "/deals";
+    }
+  }
 
   event.waitUntil(
     clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {

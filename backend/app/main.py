@@ -119,16 +119,16 @@ async def rate_limiting_middleware(request: Request, call_next):
 
 
 _PRIVATE_CORP_PREFIXES = (
-    "/auth/",
-    "/transactions/",
-    "/chat/",
-    "/admin/",
-    "/notifications/",
-    "/saved-searches/",
-    "/ai/",
+    "/auth",
+    "/transactions",
+    "/chat",
+    "/admin",
+    "/notifications",
+    "/saved-searches",
+    "/ai",
     "/reviews",
     "/reports",
-    "/users/",
+    "/users",
 )
 
 
@@ -146,7 +146,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=()"
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
     if "cross-origin-resource-policy" not in response.headers:
-        is_private_path = path.startswith(_PRIVATE_CORP_PREFIXES)
+        is_private_path = any(path == p or path.startswith(f"{p}/") for p in _PRIVATE_CORP_PREFIXES)
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin" if is_private_path else "cross-origin"
 
     # Dynamic connect-src including configured CORS origins and their WebSocket equivalents

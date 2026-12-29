@@ -271,8 +271,8 @@ def list_products(
     category: Optional[str] = None,
     transaction_type: Optional[str] = None,
     condition: Optional[str] = None,
-    min_price: Optional[float] = None,
-    max_price: Optional[float] = None,
+    min_price: Optional[float] = Query(default=None, ge=0.0),
+    max_price: Optional[float] = Query(default=None, ge=0.0),
     college: Optional[str] = None,
     has_3d: Optional[bool] = None,
     q: Optional[str] = None,
@@ -392,8 +392,8 @@ def nearby_products(
     category: Optional[str] = None,
     transaction_type: Optional[str] = None,
     condition: Optional[str] = None,
-    min_price: Optional[float] = None,
-    max_price: Optional[float] = None,
+    min_price: Optional[float] = Query(default=None, ge=0.0),
+    max_price: Optional[float] = Query(default=None, ge=0.0),
     college: Optional[str] = None,
     has_3d: Optional[bool] = None,
     q: Optional[str] = None,
@@ -720,7 +720,7 @@ def update_product(product_id: int, payload: ProductUpdate, user: User = Depends
         .first()
     )
     if has_active_tx:
-        frozen_fields = {"title", "description", "price", "category", "condition"}
+        frozen_fields = {"title", "description", "price", "category", "condition", "pickup_area"}
         attempted = set(payload.model_dump(exclude_unset=True).keys())
         if attempted & frozen_fields:
             raise HTTPException(

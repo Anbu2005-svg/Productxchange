@@ -484,3 +484,130 @@ def test_block_enforcement_on_profile_and_save_and_full_gdpr_erasure(
     assert not angle_file.exists()
     msg = db.query(Message).filter_by(conversation_id=cid).one()
     assert "9999999999" not in msg.content
+
+
+def test_pickup_area_update_and_freeze_and_negative_price_rejected(
+    client, db, user_a, user_b, auth_headers_a, auth_headers_b
+):
+    prod_res = client.post(
+        "/products",
+        headers=auth_headers_a,
+        json={
+            "title": "Linear Algebra Book",
+            "category": "Textbooks & Study Material",
+            "price": 300.0,
+            "transaction_type": "BUY",
+            "latitude": 12.9716,
+            "longitude": 77.5946,
+            "pickup_area": "Main Gate",
+        },
+    )
+    assert prod_res.status_code == 200
+    pid = prod_res.json()["id"]
+
+    # Seller can update pickup_area when no active negotiations exist
+    upd = client.patch(
+        f"/products/{pid}",
+        headers=auth_headers_a,
+        json={"pickup_area": "Central Library", "has_3d": False},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["pickup_area"] == "Central Library"
+
+    # Negative prices return clean 422
+    assert client.get("/products?max_price=-5").status_code == 422
+    assert client.get("/products?min_price=-1").status_code == 422
+
+    # Active transaction freezes pickup_area against bait-and-switch edits
+    tx_res = client.post(
+        "/transactions",
+        headers=auth_headers_b,
+        json={"product_id": pid, "offer_amount": 280.0},
+    )
+    assert tx_res.status_code == 200
+    assert tx_res.headers.get("cross-origin-resource-policy") == "same-origin"
+    frozen = client.patch(f"/products/{pid}", headers=auth_headers_a, json={"pickup_area": "Off-Campus"})
+    assert frozen.status_code == 409
+
+
+def test_exact_private_routes_corp_and_non_ascii_handshake_pin(
+    client, db, user_a, user_b, auth_headers_a, auth_headers_b
+):
+    for path in ("/notifications", "/saved-searches"):
+        res = client.get(path, headers=auth_headers_a)
+        assert res.status_code == 200
+        assert res.headers.get("cross-origin-resource-policy") == "same-origin"
+
+    prod = Product(
+        seller_id=user_a.id,
+        title="PIN Test Calc",
+        category="Other",
+        price=500.0,
+        transaction_type=TransactionType.BUY,
+        status=ProductStatus.ACTIVE,
+    )
+    db.add(prod)
+    db.commit()
+    tx = Transaction(
+        product_id=prod.id,
+        buyer_id=user_b.id,
+        seller_id=user_a.id,
+        state=TransactionState.CONFIRMED,
+        agreed_price=500.0,
+        handshake_nonce="fixed_nonce_abc",
+    )
+    db.add(tx)
+    db.commit()
+
+    # Non-ASCII PIN must return 422 (never 500 TypeError from secrets.compare_digest)
+    res_bad = client.post(f"/transactions/{tx.id}/verify-handshake", headers=auth_headers_a, json={"pin": "१२३४५६"})
+    assert res_bad.status_code == 422
+
+
+def test_supabase_reset_password_and_oauth_integrity_error_and_vision_guards(
+    client, db, user_a, monkeypatch
+):
+    from app.ai import vision
+
+    # Supabase recovery endpoint updates password and bumps session_version
+    old_hash = user_a.password_hash
+    old_ver = user_a.session_version or 0
+    monkeypatch.setattr(
+        "app.routers.auth._verify_supabase_user_token",
+        lambda tok: {"email": user_a.email, "email_confirmed_at": "2026-01-01T00:00:00Z"},
+    )
+    res = client.post(
+        "/auth/supabase/reset-password",
+        json={"supabase_access_token": "x" * 32, "new_password": "NewStrongPassword!1"},
+    )
+    assert res.status_code == 200
+    db.refresh(user_a)
+    assert user_a.password_hash != old_hash
+    assert user_a.session_version == old_ver + 1
+
+    # Blocked user rejected on supabase reset-password
+    user_a.is_blocked_flag = True
+    db.commit()
+    assert (
+        client.post(
+            "/auth/supabase/reset-password",
+            json={"supabase_access_token": "x" * 32, "new_password": "AnotherStrongPassword!2"},
+        ).status_code
+        == 403
+    )
+
+    # vision.py: substring openrouter.ai in unrelated URL must NOT get OpenRouter headers/models
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured["url"] = url
+        captured["json"] = json
+        captured["headers"] = headers
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"choices": []})
+
+    monkeypatch.setattr(vision.httpx, "post", fake_post)
+    monkeypatch.setattr(vision, "post_chat_with_fallback", lambda *a, **kw: fake_post("https://evil.example/openrouter.ai/v1"))
+    assert vision.analyze_image(b"\xff\xd8\xff\xe0" + b"\x00" * 16) == {}
+    vision.post_chat_completion("https://evil.example/openrouter.ai/v1", "k", "m", [])
+    assert "HTTP-Referer" not in captured["headers"]
+    assert "models" not in captured["json"]

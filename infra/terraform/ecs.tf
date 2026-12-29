@@ -36,7 +36,7 @@ resource "aws_security_group" "backend" {
     from_port       = 8000
     to_port         = 8000
     protocol        = "tcp"
-    security_groups = [aws_security_group.alb.id]
+    security_groups = [aws_security_group.alb.id, aws_security_group.frontend.id]
   }
   egress {
     from_port   = 0
@@ -210,23 +210,49 @@ resource "aws_iam_role_policy_attachment" "ecs_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
+locals {
+  ecs_secret_arns = compact([
+    var.db_url_secret_arn,
+    var.jwt_secret_arn,
+    var.handshake_secret_arn,
+    var.supabase_key_secret_arn,
+    var.supabase_anon_key_secret_arn,
+    var.supabase_service_role_key_secret_arn,
+    var.redis_url_secret_arn,
+  ])
+  api_internal_base = var.api_internal_base != "" ? var.api_internal_base : "http://backend.${var.project_name}.local:8000"
+}
+
+resource "aws_service_discovery_private_dns_namespace" "internal" {
+  name = "${var.project_name}.local"
+  vpc  = module.vpc.vpc_id
+}
+
+resource "aws_service_discovery_service" "backend" {
+  name = "backend"
+  dns_config {
+    namespace_id = aws_service_discovery_private_dns_namespace.internal.id
+    dns_records {
+      ttl  = 10
+      type = "A"
+    }
+    routing_policy = "MULTIVALUE"
+  }
+  health_check_custom_config {
+    failure_threshold = 1
+  }
+}
+
 resource "aws_iam_role_policy" "ecs_execution_secrets" {
-  name = "${var.project_name}-ecs-secrets"
-  role = aws_iam_role.ecs_execution.id
+  count = length(local.ecs_secret_arns) > 0 ? 1 : 0
+  name  = "${var.project_name}-ecs-secrets"
+  role  = aws_iam_role.ecs_execution.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
-      Resource = compact([
-        var.db_url_secret_arn,
-        var.jwt_secret_arn,
-        var.handshake_secret_arn,
-        var.supabase_key_secret_arn,
-        var.supabase_anon_key_secret_arn,
-        var.supabase_service_role_key_secret_arn,
-        var.redis_url_secret_arn,
-      ])
+      Resource = local.ecs_secret_arns
     }]
   })
 }
@@ -310,6 +336,10 @@ resource "aws_ecs_service" "backend" {
     container_port   = 8000
   }
 
+  service_registries {
+    registry_arn = aws_service_discovery_service.backend.arn
+  }
+
   depends_on = [aws_lb_listener.https]
 }
 
@@ -326,8 +356,8 @@ resource "aws_ecs_task_definition" "frontend" {
     image = var.frontend_image
     portMappings = [{ containerPort = 3000 }]
     environment = [
-      # Runtime proxy destination for Next.js /api/* rewrites (NEXT_PUBLIC_API_BASE is baked at Docker build time)
-      { name = "API_INTERNAL_BASE", value = "https://${aws_lb.this.dns_name}" }
+      # Runtime proxy destination for Next.js /api/* rewrites over VPC Cloud Map (no NAT hairpin / ACM mismatch)
+      { name = "API_INTERNAL_BASE", value = local.api_internal_base }
     ]
     logConfiguration = {
       logDriver = "awslogs"

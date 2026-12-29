@@ -19,7 +19,11 @@ jobs:
         run: |
           docker build -t ${{ steps.ecr.outputs.registry }}/productxchange-backend:${{ github.sha }} backend
           docker build -t ${{ steps.ecr.outputs.registry }}/productxchange-frontend:${{ github.sha }} \
-            --build-arg NEXT_PUBLIC_API_BASE=${{ secrets.PUBLIC_API_URL }} frontend
+            --build-arg NEXT_PUBLIC_API_BASE=${{ secrets.PUBLIC_API_URL }} \
+            --build-arg NEXT_PUBLIC_SUPABASE_URL=${{ secrets.NEXT_PUBLIC_SUPABASE_URL }} \
+            --build-arg NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN=${{ secrets.NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN }} \
+            --build-arg NEXT_PUBLIC_TURN_URLS=${{ secrets.NEXT_PUBLIC_TURN_URLS }} \
+            frontend
           docker push ${{ steps.ecr.outputs.registry }}/productxchange-backend:${{ github.sha }}
           docker push ${{ steps.ecr.outputs.registry }}/productxchange-frontend:${{ github.sha }}
       - name: Roll out ECS services
@@ -38,5 +42,15 @@ jobs:
               | .containerDefinitions |= map(if .name == $name then .image = $img else . end)
             ')
             NEW_ARN=$(aws ecs register-task-definition --cli-input-json "$NEW_TASK_DEF" --query 'taskDefinition.taskDefinitionArn' --output text)
+            if [ "$svc" = "backend" ]; then
+              NET_CFG=$(aws ecs describe-services --cluster "$CLUSTER" --services "$FAMILY" --query 'services[0].networkConfiguration' --output json)
+              MIG_ARN=$(aws ecs run-task --cluster "$CLUSTER" --launch-type FARGATE --task-definition "$NEW_ARN" \
+                --network-configuration "$NET_CFG" \
+                --overrides '{"containerOverrides":[{"name":"backend","command":["alembic","upgrade","head"]}]}' \
+                --query 'tasks[0].taskArn' --output text)
+              aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$MIG_ARN"
+              EXIT_CODE=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$MIG_ARN" --query 'tasks[0].containers[0].exitCode' --output text)
+              test "$EXIT_CODE" = "0"
+            fi
             aws ecs update-service --cluster "$CLUSTER" --service "$FAMILY" --task-definition "$NEW_ARN" --force-new-deployment
           done

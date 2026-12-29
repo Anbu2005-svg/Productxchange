@@ -130,7 +130,14 @@ class RentalDispute(BaseModel):
 
 class HandshakeVerify(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    pin: str = Field(..., min_length=4, max_length=12)
+    pin: str = Field(..., min_length=4, max_length=12, pattern=r"^[0-9]{4,12}$")
+
+    @field_validator("pin", mode="before")
+    @classmethod
+    def strip_pin(cls, v):
+        if isinstance(v, str):
+            return v.strip()
+        return v
 
 
 class ReviewCreate(BaseModel):

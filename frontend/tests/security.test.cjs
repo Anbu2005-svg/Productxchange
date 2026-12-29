@@ -104,12 +104,43 @@ test("resolveImageUrl blocks arbitrary relative routes, S3 wildcards, and logout
   assert.deepEqual([...stored], [["px_theme", "dark"]]);
 });
 
-test("next.config.js CSP removes unsafe-inline scripts and wildcard https img-src", async () => {
+test("next.config.js CSP removes unsafe-inline scripts, wildcard https img-src, and X-Powered-By", async () => {
   const nextConfig = require("../next.config.js");
+  assert.equal(nextConfig.poweredByHeader, false);
   const headerEntries = await nextConfig.headers();
   const csp = headerEntries[0].headers.find((h) => h.key === "Content-Security-Policy").value;
   assert.ok(!csp.includes("script-src 'self' 'unsafe-inline'"), "script-src must not allow unsafe-inline");
   assert.ok(!/img-src[^;]*\shttps:(?:\s|;|$)/.test(csp), "img-src must not allow wildcard https:");
+});
+
+test("UPI validation matches backend 64/120 caps and redirect/notification guards block control chars", () => {
+  const upiMod = {};
+  vm.runInNewContext(
+    ts.transpileModule(source("src/lib/upi.ts"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    }).outputText,
+    { exports: upiMod, module: { exports: upiMod }, Intl }
+  );
+  assert.equal(upiMod.isValidUpiId("student@okhdfcbank"), true);
+  assert.equal(upiMod.isValidUpiId("a".repeat(65) + "@okhdfcbank"), false);
+  assert.equal(upiMod.isValidUpiId("a".repeat(64) + "@" + "b".repeat(60)), false);
+
+  const loginSrc = source("src/app/login/page.tsx");
+  assert.ok(loginSrc.includes("type") && loginSrc.includes('"recovery"'), "login page must handle Supabase recovery links");
+  assert.ok(loginSrc.includes("/auth/supabase/reset-password"));
+  assert.ok(loginSrc.includes("\\u0000-\\u001f"), "login redirect guard must block control chars");
+
+  const bellSrc = source("src/components/NotificationBell.tsx");
+  assert.ok(bellSrc.includes("\\u0000-\\u001f"), "notification link guard must block control chars");
+
+  const proxySrc = source("src/proxy.ts");
+  assert.ok(proxySrc.includes('searchParams.has("reset")'), "proxy.ts must allow signed-in users on ?reset=1");
+
+  const listingSrc = source("src/app/listings/[id]/page.tsx");
+  assert.ok(listingSrc.includes("other_user_id") && listingSrc.includes("convo.conversation_id"));
+
+  const dealsSrc = source("src/app/deals/page.tsx");
+  assert.ok(dealsSrc.includes("compressImage(file"), "deals condition photo upload must compress images");
 });
 
 test("only public static files are cached and old private caches are purged", async () => {

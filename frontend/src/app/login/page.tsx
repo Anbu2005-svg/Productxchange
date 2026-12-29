@@ -11,10 +11,15 @@ import { AlertCircle, Eye, EyeOff, Lock, Mail, ArrowLeft } from "lucide-react";
 
 function getSafeRedirectUrl(url: string | null): string {
   if (!url) return "/";
-  if (url.startsWith("/") && !url.startsWith("//") && !url.startsWith("/\\")) {
-    return url;
+  if (/[\u0000-\u001f\u007f\\]/.test(url)) return "/";
+  if (!url.startsWith("/") || url.startsWith("//")) return "/";
+  try {
+    const parsed = new URL(url, "https://app.local");
+    if (parsed.origin !== "https://app.local") return "/";
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/";
   }
-  return "/";
 }
 
 function LoginForm() {
@@ -27,6 +32,7 @@ function LoginForm() {
   // Mode: "login" | "forgot" | "reset"
   const [mode, setMode] = useState<"login" | "forgot" | "reset">("login");
   const [resetToken, setResetToken] = useState<string | null>(null);
+  const [supabaseRecoveryToken, setSupabaseRecoveryToken] = useState<string | null>(null);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -61,6 +67,13 @@ function LoginForm() {
           return;
         }
         if (accessToken) {
+          const hashType = (hashParams.get("type") || "").toLowerCase();
+          if (hashType === "recovery") {
+            setSupabaseRecoveryToken(accessToken);
+            setMode("reset");
+            window.history.replaceState(null, "", window.location.pathname);
+            return;
+          }
           window.history.replaceState(null, "", window.location.pathname + window.location.search);
           setGoogleLoading(true);
           api("/auth/supabase/oauth-login", {
@@ -182,11 +195,22 @@ function LoginForm() {
     setError(null);
     setSubmitting(true);
     try {
-      await api("/auth/reset-password", {
-        method: "POST",
-        body: JSON.stringify({ token: resetToken, new_password: newPassword }),
-      });
-      setResetToken(null);
+      if (supabaseRecoveryToken) {
+        await api("/auth/supabase/reset-password", {
+          method: "POST",
+          body: JSON.stringify({
+            supabase_access_token: supabaseRecoveryToken,
+            new_password: newPassword,
+          }),
+        });
+        setSupabaseRecoveryToken(null);
+      } else {
+        await api("/auth/reset-password", {
+          method: "POST",
+          body: JSON.stringify({ token: resetToken, new_password: newPassword }),
+        });
+        setResetToken(null);
+      }
       showToast("Password updated. Please sign in with your new password.", "success");
       setMode("login");
       setSuccessMsg("Password reset successfully. You can now log in.");
