@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, func, Text, Index
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, LargeBinary, func, Text, Index, CheckConstraint
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
@@ -39,3 +39,31 @@ class Message(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     conversation = relationship("Conversation", back_populates="messages")
+
+
+class VoiceNote(Base):
+    """Private chat voice message stored securely behind authenticated conversation ACLs."""
+    __tablename__ = "voice_notes"
+    __table_args__ = (
+        Index("ix_voice_notes_convo", "conversation_id"),
+        Index("ix_voice_notes_sender_created", "sender_id", "created_at"),
+        CheckConstraint("size_bytes > 0 AND size_bytes <= 2097152", name="ck_voice_notes_size_bounds"),
+        CheckConstraint(
+            "duration_seconds IS NULL OR (duration_seconds >= 0 AND duration_seconds <= 120)",
+            name="ck_voice_notes_duration_bounds",
+        ),
+        CheckConstraint(
+            "content_type IN ('audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg')",
+            name="ck_voice_notes_content_type",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    conversation_id = Column(Integer, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    sender_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    message_id = Column(Integer, ForeignKey("messages.id", ondelete="CASCADE"), nullable=False, unique=True)
+    content_type = Column(String(32), nullable=False)
+    duration_seconds = Column(Integer, nullable=True)
+    size_bytes = Column(Integer, nullable=False)
+    audio_bytes = Column(LargeBinary, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())

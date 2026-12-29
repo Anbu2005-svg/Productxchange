@@ -15,10 +15,15 @@ from sqlalchemy.ext.compiler import compiles
 from geoalchemy2 import Geography
 from sqlalchemy.types import ARRAY, Text
 
-# Set test environment (keep AI tests offline even when backend/.env has live keys)
+# Set test environment (keep AI & storage tests offline even when backend/.env has live keys)
 os.environ["ENV"] = "development"
 os.environ["JWT_SECRET"] = "test-secret-key-productxchange-32bytes-min"
-for _ai_key in (
+os.environ["STORAGE_BACKEND"] = "local"
+for _ext_key in (
+    "SUPABASE_URL",
+    "SUPABASE_KEY",
+    "SUPABASE_ANON_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY",
     "GEMINI_API_KEY",
     "OPENROUTER_API_KEY",
     "OPENROUTER_MODEL",
@@ -32,7 +37,7 @@ for _ai_key in (
     "LLM_API_KEY",
     "LLM_MODEL",
 ):
-    os.environ[_ai_key] = ""
+    os.environ[_ext_key] = ""
 
 from app.main import app
 from app.core.database import get_db, Base

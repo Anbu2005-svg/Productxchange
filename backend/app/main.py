@@ -163,32 +163,33 @@ async def add_security_headers(request: Request, call_next):
         if ws_origin not in allowed_connect:
             allowed_connect.append(ws_origin)
 
-    if is_dev and path in ("/docs", "/redoc"):
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; "
-            "img-src 'self' data: https:; "
-            "script-src 'self' 'unsafe-inline'; "
-            "style-src 'self' 'unsafe-inline'; "
-            "font-src 'self' data:; "
-            "object-src 'none'; "
-            "base-uri 'self'; "
-            "form-action 'self'; "
-            f"connect-src {' '.join(allowed_connect)}; "
-            "frame-ancestors 'none';"
-        )
-    else:
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; "
-            "img-src 'self' data: blob:; "
-            "script-src 'none'; "
-            "style-src 'none'; "
-            "font-src 'self'; "
-            "object-src 'none'; "
-            "base-uri 'none'; "
-            "form-action 'none'; "
-            f"connect-src {' '.join(allowed_connect)}; "
-            "frame-ancestors 'none';"
-        )
+    if "content-security-policy" not in response.headers:
+        if is_dev and path in ("/docs", "/redoc"):
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; "
+                "img-src 'self' data: https:; "
+                "script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; "
+                "font-src 'self' data:; "
+                "object-src 'none'; "
+                "base-uri 'self'; "
+                "form-action 'self'; "
+                f"connect-src {' '.join(allowed_connect)}; "
+                "frame-ancestors 'none';"
+            )
+        else:
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; "
+                "img-src 'self' data: blob:; "
+                "script-src 'none'; "
+                "style-src 'none'; "
+                "font-src 'self'; "
+                "object-src 'none'; "
+                "base-uri 'none'; "
+                "form-action 'none'; "
+                f"connect-src {' '.join(allowed_connect)}; "
+                "frame-ancestors 'none';"
+            )
     if settings.is_prod_env:
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
     return response

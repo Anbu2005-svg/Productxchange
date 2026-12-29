@@ -3,17 +3,18 @@ import logging
 from typing import Optional
 import json
 import time
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect, status
 from sqlalchemy import or_, and_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.core.database import get_db
 from app.core.config import settings
+from app.core.media import MAX_VOICE_NOTE_BYTES, MAX_VOICE_NOTE_SECONDS, audio_ext_for_mime, validate_audio_bytes
 from app.core.security import get_current_user, decode_session, session_user_query, is_safe_image_url, sanitize_text
 from app.core.rate_limit import rate_limit_dependency, check_rate_limit
 from app.core.websocket import manager
 from app.models.user import User
-from app.models.message import Conversation, Message
+from app.models.message import Conversation, Message, VoiceNote
 from app.models.report import Block
 from app.schemas.transaction import MessageCreate
 
@@ -281,6 +282,62 @@ def mark_conversation_read(
     return {"marked_read": updated}
 
 
+def _voice_note_meta(vn: Optional[VoiceNote]) -> Optional[dict]:
+    if not vn:
+        return None
+    return {
+        "id": vn.id,
+        "duration_seconds": vn.duration_seconds,
+        "content_type": vn.content_type,
+        "size_bytes": vn.size_bytes,
+    }
+
+
+def _serialize_message(msg: Message, voice_note: Optional[VoiceNote] = None) -> dict:
+    return {
+        "id": msg.id,
+        "conversation_id": msg.conversation_id,
+        "sender_id": msg.sender_id,
+        "content": msg.content,
+        "image_url": msg.image_url,
+        "is_offer_message": bool(msg.is_offer_message),
+        "read": bool(msg.read),
+        "created_at": msg.created_at.isoformat() if msg.created_at else None,
+        "voice_note": _voice_note_meta(voice_note),
+    }
+
+
+def _format_voice_label(duration_seconds: Optional[int]) -> str:
+    if duration_seconds is None or duration_seconds <= 0:
+        return "Voice message"
+    mins, secs = divmod(duration_seconds, 60)
+    return f"Voice message ({mins}:{secs:02d})"
+
+
+def _parse_single_byte_range(range_header: str, total_size: int) -> Optional[tuple[int, int]]:
+    """Parse a single RFC 9110 bytes=start-end Range header; return (start, end) inclusive or None if invalid."""
+    if not range_header or not range_header.startswith("bytes="):
+        return None
+    spec = range_header[6:].strip()
+    if "," in spec or "-" not in spec:
+        return None
+    start_s, end_s = spec.split("-", 1)
+    start_s, end_s = start_s.strip(), end_s.strip()
+    try:
+        if start_s == "" and end_s != "":
+            suffix = int(end_s)
+            if suffix <= 0:
+                return None
+            return max(0, total_size - suffix), total_size - 1
+        start = int(start_s)
+        end = int(end_s) if end_s != "" else total_size - 1
+    except ValueError:
+        return None
+    if start < 0 or end < start or start >= total_size:
+        return None
+    return start, min(end, total_size - 1)
+
+
 @router.get(
     "/conversations/{conversation_id}/messages",
     dependencies=[Depends(rate_limit_dependency(max_requests=60, window_seconds=60))],
@@ -311,13 +368,181 @@ def get_messages(
 
     safe_skip = max(0, skip)
     safe_limit = min(max(1, limit), 200)
-    return (
+    msgs = (
         db.query(Message)
         .filter(Message.conversation_id == conversation_id)
         .order_by(Message.created_at.asc())
         .offset(safe_skip)
         .limit(safe_limit)
         .all()
+    )
+    voice_map: dict[int, VoiceNote] = {}
+    if msgs:
+        msg_ids = [m.id for m in msgs]
+        notes = (
+            db.query(VoiceNote)
+            .options(
+                load_only(
+                    VoiceNote.id,
+                    VoiceNote.message_id,
+                    VoiceNote.duration_seconds,
+                    VoiceNote.content_type,
+                    VoiceNote.size_bytes,
+                )
+            )
+            .filter(VoiceNote.conversation_id == conversation_id, VoiceNote.message_id.in_(msg_ids))
+            .all()
+        )
+        voice_map = {n.message_id: n for n in notes}
+    return [_serialize_message(m, voice_map.get(m.id)) for m in msgs]
+
+
+@router.post("/conversations/{conversation_id}/voice")
+async def upload_voice_message(
+    conversation_id: int,
+    file: UploadFile = File(...),
+    duration_seconds: Optional[int] = Form(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Upload a private encrypted-in-transit chat voice note (strict magic-byte + per-conversation ACL)."""
+    from app.routers.products import _read_bounded_upload
+
+    allowed_min, retry_min = check_rate_limit(f"voice_upload_min:{user.id}", 10, 60)
+    if not allowed_min:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many voice messages. Please wait {retry_min} seconds.",
+        )
+    allowed_day, _ = check_rate_limit(f"voice_upload_day:{user.id}", 100, 86400)
+    if not allowed_day:
+        raise HTTPException(status_code=429, detail="Daily voice message limit reached. Please try again later.")
+
+    convo = db.query(Conversation).filter(Conversation.id == conversation_id).first()
+    if not convo or user.id not in (convo.user_a_id, convo.user_b_id):
+        raise HTTPException(status_code=403, detail="Not part of this conversation")
+
+    other_id = convo.user_b_id if user.id == convo.user_a_id else convo.user_a_id
+    other_user = db.query(User).filter(User.id == other_id).first()
+    if not other_user or other_user.is_blocked_flag:
+        raise HTTPException(status_code=403, detail="Cannot message a suspended or unavailable user")
+    if _blocked_between(db, user.id, other_id):
+        raise HTTPException(status_code=403, detail="Cannot message this user")
+
+    content = _read_bounded_upload(file.file, MAX_VOICE_NOTE_BYTES)
+    canonical_mime = validate_audio_bytes(content, file.content_type or "")
+    if not canonical_mime:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported or invalid audio file. Record a WebM, OGG, M4A/MP4, or MP3 voice message (max 2 MB).",
+        )
+
+    safe_duration: Optional[int] = None
+    if duration_seconds is not None:
+        if duration_seconds < 0 or duration_seconds > MAX_VOICE_NOTE_SECONDS:
+            raise HTTPException(status_code=400, detail=f"Voice message duration must be between 0 and {MAX_VOICE_NOTE_SECONDS} seconds.")
+        safe_duration = duration_seconds
+
+    label = _format_voice_label(safe_duration)
+    msg = Message(conversation_id=conversation_id, sender_id=user.id, content=label)
+    db.add(msg)
+    db.flush()
+
+    vn = VoiceNote(
+        conversation_id=conversation_id,
+        sender_id=user.id,
+        message_id=msg.id,
+        content_type=canonical_mime,
+        duration_seconds=safe_duration,
+        size_bytes=len(content),
+        audio_bytes=content,
+    )
+    db.add(vn)
+
+    from app.routers.notifications import create_notification
+    create_notification(
+        db,
+        other_id,
+        "NEW_MESSAGE",
+        "New voice message",
+        label,
+        f"/chat/{conversation_id}",
+    )
+    db.commit()
+    db.refresh(msg)
+    db.refresh(vn)
+
+    serialized = _serialize_message(msg, vn)
+    await manager.broadcast_chat(conversation_id, serialized)
+    return serialized
+
+
+@router.get(
+    "/conversations/{conversation_id}/voice/{voice_id}",
+    dependencies=[Depends(rate_limit_dependency(max_requests=120, window_seconds=60))],
+)
+def stream_voice_message(
+    conversation_id: int,
+    voice_id: int,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Stream a private voice note strictly to authenticated, unblocked participants (supports HTTP Range seeking)."""
+    convo = db.query(Conversation).filter(Conversation.id == conversation_id).first()
+    if not convo or user.id not in (convo.user_a_id, convo.user_b_id):
+        raise HTTPException(status_code=403, detail="Not part of this conversation")
+
+    other_id = convo.user_b_id if user.id == convo.user_a_id else convo.user_a_id
+    if _blocked_between(db, user.id, other_id):
+        raise HTTPException(status_code=403, detail="Cannot access messages from a blocked user")
+
+    vn = (
+        db.query(VoiceNote)
+        .filter(VoiceNote.id == voice_id, VoiceNote.conversation_id == conversation_id)
+        .first()
+    )
+    if not vn:
+        raise HTTPException(status_code=404, detail="Voice message not found")
+
+    audio_data = bytes(vn.audio_bytes)
+    total_size = len(audio_data)
+    ext = audio_ext_for_mime(vn.content_type)
+    base_headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": f'inline; filename="voice-note.{ext}"',
+        "Accept-Ranges": "bytes",
+    }
+
+    range_header = request.headers.get("range")
+    if range_header:
+        parsed = _parse_single_byte_range(range_header, total_size)
+        if parsed is None:
+            return Response(
+                status_code=416,
+                headers={**base_headers, "Content-Range": f"bytes */{total_size}"},
+            )
+        start, end = parsed
+        chunk = audio_data[start : end + 1]
+        return Response(
+            content=chunk,
+            status_code=206,
+            media_type=vn.content_type,
+            headers={
+                **base_headers,
+                "Content-Range": f"bytes {start}-{end}/{total_size}",
+                "Content-Length": str(len(chunk)),
+            },
+        )
+
+    return Response(
+        content=audio_data,
+        status_code=200,
+        media_type=vn.content_type,
+        headers={**base_headers, "Content-Length": str(total_size)},
     )
 
 

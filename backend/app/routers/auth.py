@@ -1073,18 +1073,36 @@ def upload_avatar(file: UploadFile = File(...), user: User = Depends(get_current
 @router.get("/me/export")
 def export_user_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """GDPR Compliance: complete personal data export in structured JSON format."""
-    from app.models.message import Message
+    from app.models.message import Message, VoiceNote
     from app.models.notification import Notification, SavedSearch
     from app.models.product import Product
     from app.models.report import Report
     from app.models.transaction import Transaction
     from app.models.review import Review
+    from sqlalchemy.orm import load_only
 
     products = db.query(Product).filter(Product.seller_id == user.id).all()
     transactions = db.query(Transaction).filter((Transaction.buyer_id == user.id) | (Transaction.seller_id == user.id)).all()
     reviews_written = db.query(Review).filter(Review.reviewer_id == user.id).all()
     reviews_received = db.query(Review).filter(Review.reviewee_id == user.id).all()
     messages_sent = db.query(Message).filter(Message.sender_id == user.id).order_by(Message.created_at.desc()).limit(1000).all()
+    voice_notes_sent = (
+        db.query(VoiceNote)
+        .options(
+            load_only(
+                VoiceNote.id,
+                VoiceNote.conversation_id,
+                VoiceNote.duration_seconds,
+                VoiceNote.content_type,
+                VoiceNote.size_bytes,
+                VoiceNote.created_at,
+            )
+        )
+        .filter(VoiceNote.sender_id == user.id)
+        .order_by(VoiceNote.created_at.desc())
+        .limit(500)
+        .all()
+    )
     notifications = db.query(Notification).filter(Notification.user_id == user.id).order_by(Notification.created_at.desc()).limit(200).all()
     saved_searches = db.query(SavedSearch).filter(SavedSearch.user_id == user.id).all()
     reports_submitted = db.query(Report).filter(Report.reporter_id == user.id).all()
@@ -1143,6 +1161,17 @@ def export_user_data(user: User = Depends(get_current_user), db: Session = Depen
             }
             for m in messages_sent
         ],
+        "voice_notes_sent": [
+            {
+                "id": v.id,
+                "conversation_id": v.conversation_id,
+                "duration_seconds": v.duration_seconds,
+                "content_type": v.content_type,
+                "size_bytes": v.size_bytes,
+                "created_at": str(v.created_at),
+            }
+            for v in voice_notes_sent
+        ],
         "notifications": [
             {"id": n.id, "type": n.type, "title": n.title, "message": n.message, "created_at": str(n.created_at)}
             for n in notifications
@@ -1161,7 +1190,7 @@ def export_user_data(user: User = Depends(get_current_user), db: Session = Depen
 @router.delete("/me")
 def delete_account(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """GDPR Compliance: permanently anonymize user account and clean up personal media & PII."""
-    from app.models.message import Message
+    from app.models.message import Message, VoiceNote
     from app.models.notification import MutedNotification, Notification, PushSubscription, SavedSearch
     from app.models.product import Product, ProductStatus, SavedProduct
     from app.models.transaction import Transaction, TransactionState
@@ -1219,6 +1248,9 @@ def delete_account(user: User = Depends(get_current_user), db: Session = Depends
         p.image_urls = []
         p.image_angles = None
         p.has_3d = False
+
+    # Permanently delete user's private voice note audio blobs
+    db.query(VoiceNote).filter(VoiceNote.sender_id == user.id).delete(synchronize_session=False)
 
     sent_msgs = db.query(Message).filter(Message.sender_id == user.id).all()
     for m in sent_msgs:

@@ -1,0 +1,255 @@
+"""Security, ACL, streaming, GDPR, and migration tests for private chat voice messages."""
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+
+from app.core.media import MAX_VOICE_NOTE_BYTES, validate_audio_bytes
+from app.models.message import VoiceNote
+
+
+def _make_webm(size: int = 128) -> bytes:
+    header = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\xf2\x81\x04\x42\xf3\x81\x08\x42\x82\x84webm"
+    return header + b"\x00" * max(0, size - len(header))
+
+
+def _make_ogg_opus(size: int = 128) -> bytes:
+    header = b"OggS\x00\x02" + b"\x00" * 22 + b"OpusHead\x01\x01\x38\x01\x80\xbb\x00\x00"
+    return header + b"\x00" * max(0, size - len(header))
+
+
+def _make_m4a(size: int = 128) -> bytes:
+    header = b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A mp42isom"
+    return header + b"\x00" * max(0, size - len(header))
+
+
+def _make_mp3(size: int = 128) -> bytes:
+    header = b"ID3\x04\x00\x00\x00\x00\x00\x10" + b"\xff\xfb\x90\x00"
+    return header + b"\x00" * max(0, size - len(header))
+
+
+def _start_convo(client, auth_headers, other_id: int) -> int:
+    res = client.post(f"/chat/conversations/start?other_user_id={other_id}", headers=auth_headers)
+    assert res.status_code == 200, res.text
+    return res.json()["conversation_id"]
+
+
+def test_validate_audio_bytes_allows_real_containers_and_blocks_spoofs():
+    assert validate_audio_bytes(_make_webm(), "audio/webm;codecs=opus") == "audio/webm"
+    assert validate_audio_bytes(_make_ogg_opus(), "audio/ogg;codecs=opus") == "audio/ogg"
+    assert validate_audio_bytes(_make_m4a(), "audio/mp4") == "audio/mp4"
+    assert validate_audio_bytes(_make_mp3(), "audio/mpeg") == "audio/mpeg"
+
+    # Spoofed/malicious inputs must be rejected
+    html_payload = b"<html><script>alert(1)</script></html>" + b" " * 40
+    mkv_header = b"\x1a\x45\xdf\xa3\x9f\x42\x82\x88matroska" + b"\x00" * 64
+    assert validate_audio_bytes(html_payload, "audio/webm") is None
+    assert validate_audio_bytes(mkv_header, "audio/webm") is None
+    assert validate_audio_bytes(_make_webm(), "text/html") is None
+    assert validate_audio_bytes(_make_webm(), "audio/wav") is None
+    assert validate_audio_bytes(b"short", "audio/webm") is None
+    assert validate_audio_bytes(_make_webm(MAX_VOICE_NOTE_BYTES + 1), "audio/webm") is None
+
+
+def test_voice_note_upload_stream_range_and_security_headers(
+    client, db, user_a, user_b, auth_headers_a, auth_headers_b
+):
+    cid = _start_convo(client, auth_headers_a, user_b.id)
+    audio_bytes = _make_webm(256)
+
+    up = client.post(
+        f"/chat/conversations/{cid}/voice",
+        headers=auth_headers_a,
+        files={"file": ("voice.webm", audio_bytes, "audio/webm;codecs=opus")},
+        data={"duration_seconds": "14"},
+    )
+    assert up.status_code == 200, up.text
+    msg = up.json()
+    assert msg["content"] == "Voice message (0:14)"
+    assert "audio_bytes" not in msg
+    assert "audio_bytes" not in msg["voice_note"]
+    vn_id = msg["voice_note"]["id"]
+    assert msg["voice_note"]["content_type"] == "audio/webm"
+    assert msg["voice_note"]["duration_seconds"] == 14
+    assert msg["voice_note"]["size_bytes"] == len(audio_bytes)
+
+    # Messages listing attaches metadata without binary blobs; inbox shows clean label
+    msgs = client.get(f"/chat/conversations/{cid}/messages", headers=auth_headers_b).json()
+    assert len(msgs) == 1 and msgs[0]["voice_note"]["id"] == vn_id
+    assert "audio_bytes" not in msgs[0]["voice_note"]
+    inbox = client.get("/chat/inbox", headers=auth_headers_b).json()
+    assert inbox[0]["last_message"]["content"] == "Voice message (0:14)"
+
+    # Full stream playback succeeds for participant with strict security headers
+    play = client.get(
+        f"/chat/conversations/{cid}/voice/{vn_id}",
+        headers={**auth_headers_b, "Sec-Fetch-Dest": "audio"},
+    )
+    assert play.status_code == 200
+    assert play.content == audio_bytes
+    assert play.headers["content-type"] == "audio/webm"
+    assert play.headers["cache-control"] == "private, no-store"
+    assert play.headers["x-content-type-options"] == "nosniff"
+    assert play.headers["cross-origin-resource-policy"] == "same-origin"
+    assert play.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert play.headers["accept-ranges"] == "bytes"
+    assert play.headers["content-disposition"] == 'inline; filename="voice-note.webm"'
+
+    # HTTP Range 206 seeking & 416 invalid range
+    part = client.get(
+        f"/chat/conversations/{cid}/voice/{vn_id}",
+        headers={**auth_headers_b, "Range": "bytes=0-15"},
+    )
+    assert part.status_code == 206
+    assert part.content == audio_bytes[:16]
+    assert part.headers["content-range"] == f"bytes 0-15/{len(audio_bytes)}"
+
+    bad_range = client.get(
+        f"/chat/conversations/{cid}/voice/{vn_id}",
+        headers={**auth_headers_b, "Range": "bytes=99999-100000"},
+    )
+    assert bad_range.status_code == 416
+
+
+def test_voice_note_acl_idor_block_spoof_size_and_rate_limits(
+    client, db, user_a, user_b, admin_user, auth_headers_a, auth_headers_b, auth_headers_admin
+):
+    cid = _start_convo(client, auth_headers_a, user_b.id)
+    other_cid = _start_convo(client, auth_headers_a, admin_user.id)
+
+    # Reject spoofed HTML and out-of-range duration and oversized payloads
+    assert (
+        client.post(
+            f"/chat/conversations/{cid}/voice",
+            headers=auth_headers_a,
+            files={"file": ("evil.webm", b"<html><script>alert(1)</script></html>" + b"x" * 64, "audio/webm")},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            f"/chat/conversations/{cid}/voice",
+            headers=auth_headers_a,
+            files={"file": ("voice.webm", _make_webm(), "audio/webm")},
+            data={"duration_seconds": "121"},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            f"/chat/conversations/{cid}/voice",
+            headers=auth_headers_a,
+            files={"file": ("big.webm", _make_webm(MAX_VOICE_NOTE_BYTES + 10), "audio/webm")},
+        ).status_code
+        == 413
+    )
+
+    # Valid upload -> check unauth 401, outsider 403, cross-convo IDOR 404
+    up = client.post(
+        f"/chat/conversations/{cid}/voice",
+        headers=auth_headers_a,
+        files={"file": ("voice.ogg", _make_ogg_opus(), "audio/ogg;codecs=opus")},
+        data={"duration_seconds": "5"},
+    )
+    assert up.status_code == 200
+    vn_id = up.json()["voice_note"]["id"]
+
+    assert client.get(f"/chat/conversations/{cid}/voice/{vn_id}").status_code == 401
+    assert client.get(f"/chat/conversations/{cid}/voice/{vn_id}", headers=auth_headers_admin).status_code == 403
+    assert (
+        client.post(
+            f"/chat/conversations/{cid}/voice",
+            headers=auth_headers_admin,
+            files={"file": ("voice.webm", _make_webm(), "audio/webm")},
+        ).status_code
+        == 403
+    )
+    assert client.get(f"/chat/conversations/{other_cid}/voice/{vn_id}", headers=auth_headers_a).status_code == 404
+
+    # Blocking cuts off both playback and new voice uploads
+    assert client.post(f"/users/{user_a.id}/block", headers=auth_headers_b).status_code == 200
+    assert client.get(f"/chat/conversations/{cid}/voice/{vn_id}", headers=auth_headers_b).status_code == 403
+    assert (
+        client.post(
+            f"/chat/conversations/{cid}/voice",
+            headers=auth_headers_a,
+            files={"file": ("voice.webm", _make_webm(), "audio/webm")},
+        ).status_code
+        == 403
+    )
+    assert client.delete(f"/users/{user_a.id}/block", headers=auth_headers_b).status_code == 200
+
+    # 10/min per-user rate limit rejects burst uploads (3 invalid + 1 valid + 6 more? test fresh bucket via user_b)
+    for idx in range(10):
+        r = client.post(
+            f"/chat/conversations/{cid}/voice",
+            headers=auth_headers_b,
+            files={"file": (f"v{idx}.m4a", _make_m4a(), "audio/mp4")},
+        )
+        assert r.status_code == 200, r.text
+    r_limited = client.post(
+        f"/chat/conversations/{cid}/voice",
+        headers=auth_headers_b,
+        files={"file": ("v10.m4a", _make_m4a(), "audio/mp4")},
+    )
+    assert r_limited.status_code == 429
+
+
+def test_voice_note_gdpr_export_and_erasure(client, db, user_a, user_b, auth_headers_a, auth_headers_b):
+    cid = _start_convo(client, auth_headers_a, user_b.id)
+    up = client.post(
+        f"/chat/conversations/{cid}/voice",
+        headers=auth_headers_a,
+        files={"file": ("voice.mp3", _make_mp3(), "audio/mpeg")},
+        data={"duration_seconds": "9"},
+    )
+    assert up.status_code == 200
+    vn_id = up.json()["voice_note"]["id"]
+
+    export = client.get("/auth/me/export", headers=auth_headers_a).json()
+    assert len(export["voice_notes_sent"]) == 1
+    assert export["voice_notes_sent"][0]["id"] == vn_id
+    assert "audio_bytes" not in export["voice_notes_sent"][0]
+
+    assert client.delete("/auth/me", headers=auth_headers_a).status_code == 200
+    assert db.query(VoiceNote).filter_by(id=vn_id).first() is None
+    # User B can no longer play deleted user A's voice note
+    assert client.get(f"/chat/conversations/{cid}/voice/{vn_id}", headers=auth_headers_b).status_code == 404
+
+
+def test_migration_0008_voice_notes_rls_and_revokes(monkeypatch):
+    mig_path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0008_voice_notes.py"
+    spec = importlib.util.spec_from_file_location("mig_0008", mig_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    executed: list[str] = []
+
+    class FakeInspector:
+        def get_table_names(self):
+            return []
+
+    class FakeOp:
+        def get_context(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        def get_bind(self):
+            return object()
+
+        def create_table(self, name, *args, **kwargs):
+            executed.append(f"CREATE TABLE {name}")
+
+        def create_index(self, name, table, cols):
+            executed.append(f"CREATE INDEX {name} ON {table}")
+
+        def execute(self, sql):
+            executed.append(str(sql))
+
+    monkeypatch.setattr(mod, "op", FakeOp())
+    monkeypatch.setattr(mod.sa, "inspect", lambda bind: FakeInspector())
+    mod.upgrade()
+    joined = "\n".join(executed)
+    assert "CREATE TABLE voice_notes" in joined
+    assert "ALTER TABLE public.voice_notes ENABLE ROW LEVEL SECURITY" in joined
+    assert "REVOKE ALL ON TABLE public.voice_notes FROM PUBLIC" in joined
+    assert "ARRAY['anon', 'authenticated']" in joined
+    assert mod.down_revision == "0007"

@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **278 Backend Tests across 34 Modules (`276 passed, 2 skipped, 0 warnings` without PG)** + **9 Frontend Tests (Security & Mapbox)** • **14 App Routes & Proxy Middleware Compiled** • **0 Frontend Vulnerabilities (`npm audit`) & CI/CD Hardened**
+> **Status:** Production-Ready PWA & Enterprise API • **283 Backend Tests across 35 Modules (`281 passed, 2 skipped, 0 warnings` without PG)** + **10 Frontend Tests (Security & Mapbox)** • **14 App Routes & Proxy Middleware Compiled** • **0 Frontend Vulnerabilities (`npm audit`) & CI/CD Hardened**
 
 ---
 
@@ -70,6 +70,7 @@ Local verification covered the production build, Chromium login and cookie-based
 - **CI/CD, Containers & Terraform Hardening**: Split test/lint tooling into [requirements-dev.txt](backend/requirements-dev.txt), pinned [requirements.txt](backend/requirements.txt) (removing unused `passlib`), converted [backend/Dockerfile](backend/Dockerfile) to multi-stage slim, required `JWT_SECRET` with `ENV=production` in [docker-compose.yml](docker-compose.yml), SHA-pinned GitHub Actions with `permissions: contents: read` plus `pip-audit` & `npm audit --audit-level=high` in [ci.yml](.github/workflows/ci.yml), and hardened Terraform (`ecs.tf`, `rds.tf`, `main.tf`, `outputs.tf`, `variables.tf`, plus private encrypted ElastiCache [redis.tf](infra/terraform/redis.tf)).
 - **Post-Deploy Cross-Stack & Infra Fixes**: Fixed `listings/[id]/page.tsx` *Message Seller* contract (`?other_user_id=&product_id=` → `conversation_id`), allowed/froze `pickup_area` on `PATCH /products/{id}`, constrained `HandshakeVerify.pin` to ASCII digits with UTF-8 byte comparison, fixed `#reset_token=` (`?reset=1`) and added Supabase recovery (`POST /auth/supabase/reset-password` + `type=recovery` UI flow), hardened redirect/notification/SW URL guards against control characters, compressed rental condition photos on `/deals`, matched exact `/transactions`, `/notifications`, and `/saved-searches` paths for `CORP: same-origin`, pinned `openrouter.ai` hostname + guarded empty `choices` in `vision.py`, added `ge=0` price query bounds, disabled `X-Powered-By`, matched `upi.ts` to backend `64/120` VPA limits, removed unused `frontend/src/lib/qr.ts` (QR uses `qrcode`), neutralized unverified OAuth link conflicts, added `rds.amazonaws.com` `sslmode=require`, and hardened Terraform/Cloud Map/`deploy.yml`/pinned Docker base tags.
 - **Supabase Storage Lockdown & Modal Input Focus Fix**: Removed the 3 open `anon`/`authenticated` `storage.objects` policies on the live `products` bucket (`INSERT`, `UPDATE`, `DELETE`), keeping only `Public read products bucket` (`SELECT` / `public`) so all media writes/deletes flow strictly through the Render backend (`SUPABASE_SERVICE_ROLE_KEY`). Fixed [Modal.tsx](frontend/src/components/ui/Modal.tsx) so typing/deleting inside modals (offer price, notes, reports, UPI editor) never loses focus back to the close button (stored `onClose` in a ref, focused the first form field once on open, and restored prior focus on close), with a regression test in [security.test.cjs](frontend/tests/security.test.cjs).
+- **Private WhatsApp-Style Voice Messages (Migration `0008`)**: Kept live WebRTC calling (`VoiceCallModal`) untouched and added encrypted-in-transit recorded voice notes stored in a private `voice_notes` table ([0008_voice_notes.py](backend/alembic/versions/0008_voice_notes.py), RLS enabled, zero `PUBLIC`/`anon`/`authenticated` grants, `CHECK` constraints for `<= 2 MB`, `0..120s`, strict MIME allowlist). Added `validate_audio_bytes()` in [media.py](backend/app/core/media.py) (WebM/Opus, OGG Opus/Vorbis, MP4/M4A, MP3 magic bytes), `POST /chat/conversations/{id}/voice` (`10/min` & `100/day` limits, live WebSocket broadcast), `GET /chat/conversations/{id}/voice/{voice_id}` (per-conversation ACL, block/IDOR checks, HTTP Range `206`/`416`, `private, no-store`, `nosniff`, `CORP: same-origin`, `CSP: default-src 'none'; sandbox`), GDPR export/erasure in [auth.py](backend/app/routers/auth.py), route-CSP preservation in [main.py](backend/app/main.py), offline storage isolation in [conftest.py](backend/tests/conftest.py), [VoiceNotePlayer.tsx](frontend/src/components/VoiceNotePlayer.tsx) (`1×`/`1.5×`/`2×` speed, scrubber, `preload="metadata"`), and the composer mic recorder in [chat/[id]/page.tsx](frontend/src/app/chat/%5Bid%5D/page.tsx).
 
 ## Executive Summary & Abstract
 
@@ -110,7 +111,7 @@ The platform addresses core student-marketplace vulnerabilities: stranger danger
   - [Step 12: Test Progressive Web App (PWA) & Offline Mode](#step-12-test-progressive-web-app-pwa--offline-mode)
   - [Step 13: Run the Complete Automated Test Suite](#step-13-run-the-complete-automated-test-suite)
 - [4. Quickstart & Local Setup](#quickstart--local-setup)
-- [5. Complete Verification & Test Suite Matrix (278 Tests)](#complete-verification--test-suite-matrix)
+- [5. Complete Verification & Test Suite Matrix (283 Tests)](#complete-verification--test-suite-matrix)
 - [6. Tech Stack & Architecture](#tech-stack--architecture)
 - [7. Project Structure](#project-structure)
 - [8. Author & Academic Acknowledgement](#author--academic-acknowledgement)
@@ -164,6 +165,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **39** | *"Swarm + Teamwork post-deploy audit & targeted bugfix sweep"* | Resolved all live cross-stack bugs and requested polish items: fixed *Message Seller* query-param/`conversation_id` contract, `PATCH /products/{id}` `pickup_area` (frozen on active deals), non-ASCII handshake PIN `422` + UTF-8 `compare_digest`, `?reset=1` fragment recovery + `POST /auth/supabase/reset-password`, control-char open-redirect guards (`login`, `NotificationBell`, `sw.js`), compressed `/deals` condition photos, exact-route `CORP: same-origin`, `vision.py` hostname & empty-`choices` guards, `ge=0` price bounds, `poweredByHeader: false`, `upi.ts` `64/120` limits, removed dead `lib/qr.ts`, OAuth `IntegrityError` unverified-account rotation, live product `#9` `&amp;` cleanup, `rds.amazonaws.com` `sslmode`, Terraform Cloud Map/IAM/RDS fixes, `deploy.yml` build args & migration task, and pinned Docker tags. Added 3 backend & 1 frontend regression tests. | **278 Backend Tests across 34 Modules (`66/66` affected suites re-run; `14/14` in `test_full_security_audit_fixes.py`)** • **Frontend `npm test` 8/8, `tsc` 0 errors, `next build` Clean** • **`alembic 0007 (head)` & `ruff` Clean** |
 | **40** | *"Lock down Supabase Storage policies & fix Modal input focus"* | Removed the 3 open `anon`/`authenticated` `storage.objects` policies on live `Productxchange-db` (`Allow uploads`, `Allow updates`, `Allow deletes` in `products`), keeping only `Public read products bucket` (`SELECT` / `public`) so writes/deletes go strictly through Render (`SUPABASE_SERVICE_ROLE_KEY`); fixed `Modal.tsx` focus-stealing bug (`onCloseRef` + `[isOpen]`-only effect, initial focus on first form field, restore focus on close) so typing/deleting inside Offer, Report, and UPI modals works continuously; added regression test in `security.test.cjs`. | **278 Backend Tests across 34 Modules + 9 Frontend `npm test` (`9/9` Passed)** • **`tsc` 0 errors & `next build` Clean** • **Live Storage Policies & `200` Image Read Verified** |
 | **41** | *"Remove 30-day listing auto-expiry (new & existing listings)"* | Removed dynamic 30-day `discovery_cutoff()` / `listing_is_expired()` gating across `products.py`, `auth.py`, `transactions.py`, `transaction_service.py`, and `LISTING_EXPIRY` scans in `reminders.py` (no DB migration needed; applies to all existing listings too). Made `days_remaining` nullable (`None`/`null`), kept 24-hour **Bump to top** (`/bump` & `/renew` alias) and `RENTAL_DUE` reminders, updated `listings/[id]/page.tsx` to display `Active (stays until sold or removed)` with never-disabled offer buttons, and updated 3 backend test modules. | **45 passed, 1 skipped (affected suites; `278` total across `34` modules)** • **Frontend `npm test` 9/9, `tsc` 0 errors, `next build` Clean** • **`ruff` Clean** |
+| **42** | *"Add secure WhatsApp-style voice messages alongside live calling"* | Kept WebRTC calling (`VoiceCallModal`) untouched and added private `voice_notes` table (`0008_voice_notes.py`, applied & verified on live Supabase with RLS & revoked Data API grants), `validate_audio_bytes()` magic-byte checks (`media.py`), authenticated `POST /chat/conversations/{id}/voice` & Range-capable `GET /chat/conversations/{id}/voice/{voice_id}` (`chat.py`), route-level `default-src 'none'; sandbox` CSP preservation (`main.py`), GDPR export/erasure (`auth.py`), offline storage test isolation (`conftest.py`), `VoiceNotePlayer.tsx` (`1×`/`1.5×`/`2×`, scrubber, `preload="metadata"`), and composer mic recorder in `chat/[id]/page.tsx`. Added `test_voice_messages.py` (5 tests) and 1 frontend test (`security.test.cjs`). | **283 Backend Tests across 35 Modules (`281 passed, 2 skipped` locally) + 10 Frontend `npm test` (`10/10` Passed)** • **`alembic 0008 (head)`, `ruff`, `tsc`, `npm audit`, & `next build` Clean** |
 
 ---
 
@@ -213,6 +215,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
   - **Single-Query Unread Counter**: Aggregates unread conversation counts in a single $O(1)$ SQL index pass, keeping header notification badges instantaneous.
   - **In-Chat Offer Actions**: Students can propose, accept, or counter price offers directly within the messaging interface without navigating away.
   - **In-App WebRTC Voice Calling**: Students can voice-call counterparties directly from the chat header (`VoiceCallModal.tsx`) without exposing phone numbers. Signaling runs over the chat WebSocket with server-verified sender IDs, late-join ringing replay (`call_id` / `remaining_ms`), and automatic Web Push incoming-call alerts.
+  - **Private Voice Messages (`VoiceNotePlayer.tsx`, `0008_voice_notes.py`)**: Record and send WhatsApp-style voice clips (up to 2 min / 2 MB) directly from `/chat/{id}` with WebM/OGG/MP4/MP3 magic-byte validation, private Postgres storage behind RLS (never placed in public buckets), strict per-conversation ACLs, HTTP Range seeking (`206`/`416`), `default-src 'none'; sandbox` CSP, and `1×`/`1.5×`/`2×` playback.
   - **Defensive Message & Media Sanitization**: All chat messages and media attachments are sanitized against HTML/XSS injection, SSRF, and CRLF (`\r\n`) protocol tampering. Both REST chat `image_url` payloads and listing `image_angles` maps enforce `is_safe_image_url` validation (permitting only local `/uploads/` filenames or configured Supabase public object URLs), with `image_angles` serialized as JSON on listing updates.
 
 ### 7. Asynchronous Non-Blocking Web Push Notifications
@@ -403,13 +406,13 @@ npm run dev
 ---
 
 ### Step 13: Run the Complete Automated Test Suite
-Run all 278 automated unit, integration, and security tests across all 34 backend modules:
+Run all 283 automated unit, integration, and security tests across all 35 backend modules:
 ```powershell
 .\venv\Scripts\python.exe -m pytest backend/tests -v
 ```
 **Expected Output**:
 ```
-276 passed, 2 skipped (PG-only), 0 warnings — across 34 Modules (+ 9 frontend npm test)
+281 passed, 2 skipped (PG-only), 0 warnings — across 35 Modules (+ 10 frontend npm test)
 ```
 
 ---
@@ -462,7 +465,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **278 backend tests across 34 test modules** (`276 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **9 frontend tests** (`npm test`: 6 security/UI tests + 3 Mapbox integration tests):
+The project is backed by **283 backend tests across 35 test modules** (`281 passed, 2 skipped, 0 warnings` locally without a disposable PostgreSQL/PostGIS database) plus **10 frontend tests** (`npm test`: 7 security/UI tests + 3 Mapbox integration tests):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -500,7 +503,8 @@ The project is backed by **278 backend tests across 34 test modules** (`276 pass
 | 32 | `test_search_indexes_migration.py` | 6 | Alembic `0006` -> `0005` single-head chain, PostgreSQL dialect guards, dynamic `pg_trgm` schema resolution (`extensions` vs default), 4 GIN trigram indexes matching `products.py` `.ilike()` columns, and safe `downgrade()` |
 | 33 | `test_ai_gemini.py` | 6 | Gemini `/v1beta/openai` URL builder, `.env`/settings loading, PNG/WebP MIME detection, XSS escaping & allowlisted `&` category preservation, `503` retry to `gemini-flash-lite-latest`, full `Gemini → OpenRouter → Groq (qwen/qwen3.8-27b)` fallback chain, and key-safe `502` errors |
 | 34 | `test_full_security_audit_fixes.py` | 14 | Migration `0007` schema/RLS hardening, EXIF/metadata stripping (`media.py`), Supabase `anon` vs `service_role` separation, OAuth pre-hijack & GDPR erasure, server-verified `seller_upi_id` & handshake PIN lockout, CSRF/`CORP` exact routes, CIDR `TRUSTED_PROXIES`, WS CSWSH/SDP guards, AI hostname & empty-`choices` guards, `pickup_area` edit/freeze, `ge=0` price bounds, non-ASCII PIN `422`, Supabase password recovery endpoint, saved-search quota |
-| | **Total Tests** | **278** | **34 backend modules (`276 passed, 2 PG-only skipped, 0 warnings` locally) + 9 frontend `npm test`** |
+| 35 | `test_voice_messages.py` | 5 | Audio container magic-byte validation & spoof rejection (HTML/MKV/WAV), private voice upload/playback/Range `206` & `416` with `default-src 'none'; sandbox` CSP, ACL/IDOR/block/`413`/`429` defenses, GDPR export & erasure, and migration `0008` RLS/revoke DDL |
+| | **Total Tests** | **283** | **35 backend modules (`281 passed, 2 PG-only skipped, 0 warnings` locally) + 10 frontend `npm test`** |
 
 ---
 
@@ -533,7 +537,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 278 Backend Pytest Tests (34 Modules; 276 pass + 2 PG-only skip, 0 warnings locally) + 9 Frontend Tests
+    ├── 283 Backend Pytest Tests (35 Modules; 281 pass + 2 PG-only skip, 0 warnings locally) + 10 Frontend Tests
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -557,7 +561,7 @@ productxchange/
 │   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 34 automated pytest modules (278 tests)
+│   ├── tests/                # 35 automated pytest modules (283 tests)
 │   ├── requirements.txt      # Pinned production Python dependencies
 │   ├── requirements-dev.txt  # Dev/test dependencies (pytest, ruff, pip-audit)
 │   └── seed_demo.py          # Demo data generator for local testing

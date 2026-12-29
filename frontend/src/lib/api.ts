@@ -570,6 +570,30 @@ export async function getSavedProducts(): Promise<Product[]> {
   return api("/products/saved");
 }
 
+export type VoiceNoteMeta = {
+  id: number;
+  duration_seconds: number | null;
+  content_type: string;
+  size_bytes: number;
+};
+
+export async function uploadVoiceNote(
+  conversationId: number | string,
+  blob: Blob,
+  filename: string,
+  durationSeconds?: number
+) {
+  const formData = new FormData();
+  formData.append("file", blob, filename);
+  if (typeof durationSeconds === "number" && Number.isFinite(durationSeconds)) {
+    formData.append("duration_seconds", String(Math.max(0, Math.min(120, Math.round(durationSeconds)))));
+  }
+  return api(`/chat/conversations/${conversationId}/voice`, {
+    method: "POST",
+    body: formData,
+  });
+}
+
 export async function returnRentalItem(transactionId: number): Promise<Transaction> {
   return api(`/transactions/${transactionId}/return`, { method: "POST" });
 }

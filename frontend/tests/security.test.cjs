@@ -150,6 +150,19 @@ test("Modal.tsx keeps focus inside inputs when parent re-renders with a new onCl
   assert.ok(!modalSrc.includes("}, [isOpen, onClose]);"), "Modal focus effect must not re-run on onClose identity changes");
 });
 
+test("Chat keeps VoiceCallModal intact and adds private WhatsApp-style voice messages", () => {
+  const chatSrc = source("src/app/chat/[id]/page.tsx");
+  assert.ok(chatSrc.includes("VoiceCallModal"), "existing live voice calling must remain wired");
+  assert.ok(chatSrc.includes("VoiceNotePlayer"), "voice message player must be wired");
+  assert.ok(chatSrc.includes("uploadVoiceNote"), "voice upload helper must be wired");
+  assert.ok(chatSrc.includes("stopRecordingTracks"), "mic tracks must always be cleaned up");
+
+  const playerSrc = source("src/components/VoiceNotePlayer.tsx");
+  assert.ok(playerSrc.includes('preload="metadata"'), "voice player must avoid eager audio downloads");
+  assert.ok(playerSrc.includes('controlsList="nodownload"'));
+  assert.ok(playerSrc.includes("${API_BASE}/chat/conversations/${conversationId}/voice/${voiceNote.id}"));
+});
+
 test("only public static files are cached and old private caches are purged", async () => {
   const events = {};
   const writes = [];

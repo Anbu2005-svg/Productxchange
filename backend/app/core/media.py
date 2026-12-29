@@ -194,3 +194,64 @@ def strip_image_metadata(data: bytes, ext: str) -> bytes:
     if ext_lower == ".webp":
         return _strip_webp_metadata(data)
     return data
+
+
+MAX_VOICE_NOTE_BYTES = 2 * 1024 * 1024  # 2 MB (~2 min compressed Opus/AAC voice clip)
+MAX_VOICE_NOTE_SECONDS = 120
+
+_AUDIO_MIME_ALIASES = {
+    "audio/webm": "audio/webm",
+    "audio/ogg": "audio/ogg",
+    "audio/mp4": "audio/mp4",
+    "audio/x-m4a": "audio/mp4",
+    "audio/m4a": "audio/mp4",
+    "audio/aac": "audio/mp4",
+    "audio/mpeg": "audio/mpeg",
+    "audio/mp3": "audio/mpeg",
+}
+
+_AUDIO_MIME_TO_EXT = {
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/mp4": "m4a",
+    "audio/mpeg": "mp3",
+}
+
+_ALLOWED_MP4_BRANDS = {b"M4A ", b"M4B ", b"M4P ", b"mp41", b"mp42", b"isom", b"iso2", b"dash", b"qt  "}
+
+
+def audio_ext_for_mime(mime: str) -> str:
+    return _AUDIO_MIME_TO_EXT.get(mime, "bin")
+
+
+def validate_audio_bytes(data: bytes, content_type: str) -> str | None:
+    """Verify declared MIME and genuine audio container magic bytes; return canonical MIME or None."""
+    if not data or len(data) < 32 or len(data) > MAX_VOICE_NOTE_BYTES:
+        return None
+    base_mime = (content_type or "").split(";", 1)[0].strip().lower()
+    canonical = _AUDIO_MIME_ALIASES.get(base_mime)
+    if not canonical:
+        return None
+
+    head = data[:128]
+    if canonical == "audio/webm":
+        # Require EBML header AND explicit webm DocType (blocks arbitrary .mkv video containers)
+        if data.startswith(b"\x1a\x45\xdf\xa3") and b"webm" in head[:64].lower():
+            return "audio/webm"
+        return None
+    if canonical == "audio/ogg":
+        if data.startswith(b"OggS") and (b"OpusHead" in head or b"\x01vorbis" in head):
+            return "audio/ogg"
+        return None
+    if canonical == "audio/mp4":
+        if len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in _ALLOWED_MP4_BRANDS:
+            return "audio/mp4"
+        return None
+    if canonical == "audio/mpeg":
+        if data.startswith(b"ID3"):
+            return "audio/mpeg"
+        # MPEG audio frame sync (11 set bits) with non-zero Layer field
+        if data[0] == 0xFF and (data[1] & 0xE0) == 0xE0 and (data[1] & 0x06) != 0x00:
+            return "audio/mpeg"
+        return None
+    return None
