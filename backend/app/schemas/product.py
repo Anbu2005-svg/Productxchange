@@ -138,7 +138,7 @@ class ProductOut(BaseModel):
     created_at: datetime
     distance_m: Optional[float] = None  # populated only by /products/nearby
     is_expired: bool = False
-    days_remaining: int = 30
+    days_remaining: Optional[int] = None
     can_bump: bool = False
     is_saved: bool = False
 

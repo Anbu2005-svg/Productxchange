@@ -254,25 +254,30 @@ def test_public_cache_invalidates_on_all_product_mutations(client, db, user_a, a
     assert conv.status_code == 200, conv.text
     assert client.get("/products?has_3d=true").json()["total_count"] == 1
 
-    # Bump invalidates cache immediately
+    # Bump invalidates cache immediately and refreshes created_at without setting any expiry countdown
     prod = db.query(Product).filter(Product.id == pid).first()
-    prod.created_at = datetime.now(timezone.utc) - timedelta(days=3)
+    old_ts = datetime.now(timezone.utc) - timedelta(days=3)
+    prod.created_at = old_ts
     db.commit()
     invalidate_public_catalog_cache()
-    assert client.get("/products").json()["items"][0]["days_remaining"] <= 28
     bumped = client.post(f"/products/{pid}/bump", headers=auth_headers_a)
     assert bumped.status_code == 200
-    assert client.get("/products").json()["items"][0]["days_remaining"] == 30
+    after_bump = client.get("/products").json()["items"][0]
+    assert after_bump["is_expired"] is False
+    assert after_bump["days_remaining"] is None
+    assert datetime.fromisoformat(after_bump["created_at"].replace("Z", "+00:00")).replace(tzinfo=timezone.utc) > old_ts.replace(tzinfo=timezone.utc)
 
-    # Renew alias invalidates cache immediately
+    # Renew alias invalidates cache immediately and refreshes created_at
     prod = db.query(Product).filter(Product.id == pid).first()
-    prod.created_at = datetime.now(timezone.utc) - timedelta(days=3)
+    prod.created_at = old_ts
     db.commit()
     invalidate_public_catalog_cache()
-    assert client.get("/products").json()["items"][0]["days_remaining"] <= 28
     renewed = client.post(f"/products/{pid}/renew", headers=auth_headers_a)
     assert renewed.status_code == 200
-    assert client.get("/products").json()["items"][0]["days_remaining"] == 30
+    after_renew = client.get("/products").json()["items"][0]
+    assert after_renew["is_expired"] is False
+    assert after_renew["days_remaining"] is None
+    assert datetime.fromisoformat(after_renew["created_at"].replace("Z", "+00:00")).replace(tzinfo=timezone.utc) > old_ts.replace(tzinfo=timezone.utc)
 
     # Delete invalidates cache immediately
     deleted = client.delete(f"/products/{pid}", headers=auth_headers_a)

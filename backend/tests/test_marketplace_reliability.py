@@ -42,15 +42,17 @@ def test_expiry_reminder_and_owner_renewal(client, db, monkeypatch, user_a, auth
     monkeypatch.setattr(reminders, "SessionLocal", lambda: nullcontext(db))
     reminders.check_reminders()
     reminders.check_reminders()
-    assert db.query(Notification).filter_by(user_id=user_a.id, type="LISTING_EXPIRY").count() == 1
-    assert client.get("/products").json()["total_count"] == 0
-    offer = {"product_id": product.id, "offer_amount": 149.95}
-    assert client.post("/transactions", headers=auth_headers_b, json=offer).status_code == 409
+    # Listings never auto-expire: old listings send no expiry alerts, stay discoverable, and accept offers
+    assert db.query(Notification).filter_by(user_id=user_a.id, type="LISTING_EXPIRY").count() == 0
+    assert client.get("/products").json()["total_count"] == 1
     assert client.post(f"/products/{product.id}/renew", headers=auth_headers_b).status_code == 403
     renewed = client.post(f"/products/{product.id}/renew", headers=auth_headers_a)
     assert renewed.status_code == 200, renewed.text
     assert renewed.json()["is_expired"] is False
+    assert renewed.json()["days_remaining"] is None
     assert client.get("/products").json()["total_count"] == 1
+    offer = {"product_id": product.id, "offer_amount": 149.95}
+    assert client.post("/transactions", headers=auth_headers_b, json=offer).status_code == 200
 
 
 def test_rental_extensions_photos_and_disputes(client, db, user_a, user_b, auth_headers_a, auth_headers_b,

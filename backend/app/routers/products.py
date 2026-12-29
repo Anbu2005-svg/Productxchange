@@ -50,16 +50,12 @@ _FEED_SELLER_LOAD_OPTION = joinedload(Product.seller).load_only(
 
 
 def listing_is_expired(product):
-    if not product.created_at:
-        return False
-    created = product.created_at
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
-    return created <= discovery_cutoff()
+    # Listings never auto-expire; they remain active until sold or manually removed by the seller.
+    return False
 
 
 def discovery_cutoff():
-    return datetime.now(timezone.utc) - LISTING_LIFETIME
+    return None
 
 
 def _is_deal_confirmed(product_id: int, user_id: int, db: Session) -> bool:
@@ -173,19 +169,16 @@ def _sanitize_product_out(
         else:
             out.image_angles = product.image_angles
 
-    # 30-day listing lifecycle & bump eligibility
+    # Listings remain active indefinitely (no auto-expiry); sellers can still bump once every 24h
+    out.days_remaining = None
+    out.is_expired = False
     if product.created_at:
         created = product.created_at
         if created.tzinfo is None:
             created = created.replace(tzinfo=timezone.utc)
-        now = datetime.now(timezone.utc)
-        age_days = (now - created).days
-        out.days_remaining = max(0, 30 - age_days)
-        out.is_expired = age_days >= 30
+        age_days = (datetime.now(timezone.utc) - created).days
         out.can_bump = is_seller and age_days >= 1 and product.status == ProductStatus.ACTIVE
     else:
-        out.days_remaining = 30
-        out.is_expired = False
         out.can_bump = is_seller
 
     # Check if saved to watchlist by current student (O(1) in-memory check if batch-fetched)
@@ -318,7 +311,6 @@ def list_products(
 
     query = db.query(Product).options(_FEED_SELLER_LOAD_OPTION, *_FEED_DEFERRED_COLUMNS).filter(
         Product.status == ProductStatus.ACTIVE,
-        Product.created_at > discovery_cutoff(),
     )
     query = _apply_blocked_filters(query, user, db)
 
@@ -416,7 +408,7 @@ def nearby_products(
     query = (
         db.query(Product, distance_expr)
         .options(_FEED_SELLER_LOAD_OPTION, *_FEED_DEFERRED_COLUMNS)
-        .filter(Product.status == ProductStatus.ACTIVE, Product.created_at > discovery_cutoff())
+        .filter(Product.status == ProductStatus.ACTIVE)
         .filter(ST_DWithin(Product.location, point, radius_km * 1000))
     )
     query = _apply_blocked_filters(query, user, db)
@@ -491,7 +483,7 @@ def list_campuses(response: Response, db: Session = Depends(get_db)):
     results = (
         db.query(User.college, func.count(Product.id))
         .join(Product, Product.seller_id == User.id)
-        .filter(Product.status == ProductStatus.ACTIVE, Product.created_at > discovery_cutoff())
+        .filter(Product.status == ProductStatus.ACTIVE)
         .filter(User.college.isnot(None))
         .filter(User.college != "")
         .group_by(User.college)
@@ -541,7 +533,6 @@ def recommended_products(
 
     query = db.query(Product).options(_FEED_SELLER_LOAD_OPTION, *_FEED_DEFERRED_COLUMNS).filter(
         Product.status == ProductStatus.ACTIVE,
-        Product.created_at > discovery_cutoff(),
     )
     if user:
         query = query.filter(Product.seller_id != user.id)

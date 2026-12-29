@@ -372,7 +372,7 @@ export type Product = {
   status: string;
   created_at: string;
   distance_m?: number | null;
-  days_remaining?: number;
+  days_remaining?: number | null;
   is_expired?: boolean;
   can_bump?: boolean;
   is_saved?: boolean;

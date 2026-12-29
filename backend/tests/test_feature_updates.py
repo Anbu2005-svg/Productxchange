@@ -21,7 +21,7 @@ def test_products_advanced_filters_and_pagination_header(client, auth_headers_a)
     }, headers=auth_headers_a)
     assert p_res.status_code == 200
     prod = p_res.json()
-    assert prod["days_remaining"] == 30
+    assert prod["days_remaining"] is None
     assert prod["is_expired"] is False
 
     # Test filtering by condition and price range

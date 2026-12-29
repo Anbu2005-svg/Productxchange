@@ -1390,7 +1390,6 @@ def public_profile(
     from app.models.product import Product, ProductStatus
     from app.models.report import Block
     from app.models.review import Review
-    from app.routers.products import discovery_cutoff
 
     target = db.query(User).filter(User.id == user_id).first()
     if not target or target.is_blocked_flag:
@@ -1411,7 +1410,6 @@ def public_profile(
         .filter(
             Product.seller_id == user_id,
             Product.status == ProductStatus.ACTIVE,
-            Product.created_at > discovery_cutoff(),
         )
         .order_by(Product.created_at.desc())
         .limit(20)

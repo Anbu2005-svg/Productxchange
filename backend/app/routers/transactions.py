@@ -63,10 +63,6 @@ def create_transaction(payload: TransactionCreate, user: User = Depends(get_curr
         raise HTTPException(status_code=404, detail="Product not found")
     if product.status != ProductStatus.ACTIVE:
         raise HTTPException(status_code=400, detail="Cannot transact on an inactive or already sold listing.")
-    from app.routers.products import listing_is_expired
-
-    if listing_is_expired(product):
-        raise HTTPException(status_code=409, detail="The seller needs to renew this listing.")
     if product.seller_id == user.id:
         raise HTTPException(status_code=400, detail="Cannot transact on your own listing")
 

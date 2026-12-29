@@ -276,10 +276,6 @@ class TransactionService:
         tx.rental_returned = True
         tx.rental_return_date = datetime.now(timezone.utc)
         tx.product.status = ProductStatus.ACTIVE
-        from app.routers.products import listing_is_expired
-        if listing_is_expired(tx.product):
-            tx.product.created_at = datetime.now(timezone.utc)
-            tx.product.expiry_reminded = False
 
         # Notify both parties
         create_notification(
