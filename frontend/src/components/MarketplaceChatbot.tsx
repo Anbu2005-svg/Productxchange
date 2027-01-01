@@ -59,7 +59,7 @@ export default function MarketplaceChatbot() {
       id: 0,
       role: "assistant",
       content:
-        "Hi! I'm the ProductXchange assistant (powered by Qwen, GPT-OSS & Gemma). Ask me about this website—finding listings, price ranges, swaps, deals, Handshake PINs, rentals, voice chat, or privacy.",
+        "Hi! I'm the ProductXchange assistant. Ask me about this website—finding listings, price ranges, swaps, deals, Handshake PINs, rentals, voice chat, or privacy.",
     },
   ]);
 
@@ -198,7 +198,7 @@ export default function MarketplaceChatbot() {
                 </p>
                 <p className="flex items-center gap-1 truncate text-[10px] text-text-tertiary">
                   <ShieldCheck className="h-3 w-3 text-primary shrink-0" />
-                  <span>Qwen / GPT-OSS / Gemma • No GPS sent to AI</span>
+                  <span>Website Assistant • No GPS sent to AI</span>
                 </p>
               </div>
             </div>
