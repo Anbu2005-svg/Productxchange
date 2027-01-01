@@ -18,7 +18,6 @@ AI_ENV_KEYS = (
     "OPENROUTER_MODEL",
     "GROQ_API_KEY",
     "GROQ_MODEL",
-    "OPENAI_API_KEY",
     "VISION_API_URL",
     "VISION_API_KEY",
     "VISION_MODEL",
@@ -85,7 +84,9 @@ def test_gemini_settings_single_call_mime_and_xss_sanitization(client, auth_head
     url, body, headers = captured[0]
     assert url == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
     assert headers == {"Authorization": "Bearer test-gemini-key-not-real"}
-    assert body["model"] == vision.GEMINI_DEFAULT_MODEL
+    assert body["model"] == vision.GEMINI_DEFAULT_MODEL == "gemma-4-26b-a4b-it"
+    assert body["reasoning_effort"] == "none"
+    assert body["max_tokens"] == vision.GEMMA_MAX_TOKENS
     img_url = body["messages"][0]["content"][1]["image_url"]["url"]
     assert img_url.startswith("data:image/png;base64,")
 
@@ -163,11 +164,32 @@ def test_gemini_503_retries_once_with_fallback_model(client, auth_headers_a, mon
         headers=auth_headers_a,
     )
     assert res.status_code == 200
-    assert seen_models == [vision.GEMINI_DEFAULT_MODEL, vision.GEMINI_FALLBACK_MODEL]
+    assert seen_models == ["gemma-4-26b-a4b-it", "gemini-flash-lite-latest"]
     assert res.json()["title"] == "Blue Notebook"
     assert res.json()["attributes"]["category"] == "Textbooks & Study Material"
 
-    # Non-503 errors (429) must NOT retry
+    # Non-JSON 200 (e.g. stray <thought> leak) falls through to the next model
+    thought_models = []
+
+    def fake_thought(url, json=None, headers=None, timeout=None):
+        thought_models.append(json["model"])
+        if len(thought_models) == 1:
+            return _mock_chat_response("<thought>analyzing item...</thought>")
+        return _mock_chat_response(
+            '{"title":"Lab Coat","description":"White cotton lab coat.","category":"Lab Equipment & Calculators","condition":"Good"}'
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_thought)
+    rt = client.post(
+        "/ai/suggest-listing",
+        files={"file": ("coat.jpg", io.BytesIO(VALID_JPEG), "image/jpeg")},
+        headers=auth_headers_a,
+    )
+    assert rt.status_code == 200
+    assert thought_models == ["gemma-4-26b-a4b-it", "gemini-flash-lite-latest"]
+    assert rt.json()["title"] == "Lab Coat"
+
+    # 429 walks all 4 configured Google AI Studio models in exact order, then returns clean 502
     retry_models = []
 
     def fake_429(url, json=None, headers=None, timeout=None):
@@ -181,13 +203,18 @@ def test_gemini_503_retries_once_with_fallback_model(client, auth_headers_a, mon
         headers=auth_headers_a,
     )
     assert r429.status_code == 502
-    assert retry_models == [vision.GEMINI_DEFAULT_MODEL]
+    assert retry_models == [
+        "gemma-4-26b-a4b-it",
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
+        "gemma-4-31b-it",
+    ]
 
-    # When fallback itself returns 503, stop after 1 retry and return clean 502
-    double_503 = []
+    # 503 also walks all 4 Google AI Studio models and returns clean 502
+    all_503 = []
 
     def fake_503(url, json=None, headers=None, timeout=None):
-        double_503.append(json["model"])
+        all_503.append(json["model"])
         return _mock_chat_response("{}", status_code=503)
 
     monkeypatch.setattr(httpx, "post", fake_503)
@@ -198,7 +225,12 @@ def test_gemini_503_retries_once_with_fallback_model(client, auth_headers_a, mon
     )
     assert r503.status_code == 502
     assert "503" in r503.json()["detail"]
-    assert double_503 == [vision.GEMINI_DEFAULT_MODEL, vision.GEMINI_FALLBACK_MODEL]
+    assert all_503 == [
+        "gemma-4-26b-a4b-it",
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
+        "gemma-4-31b-it",
+    ]
 
 
 def test_fallback_chain_gemini_to_openrouter_to_groq_qwen(client, auth_headers_a, monkeypatch):
@@ -208,15 +240,15 @@ def test_fallback_chain_gemini_to_openrouter_to_groq_qwen(client, auth_headers_a
     monkeypatch.setattr(settings, "GROQ_API_KEY", "groq-secret-test")
     monkeypatch.setattr(settings, "VISION_MODEL", "gemini-custom-override")
 
-    # 1. Gemini fails (503 -> fallback 503), OpenRouter fails (503), Groq qwen/qwen3.8-27b succeeds
+    # 1. Exact 7-step fallback order ends with Groq qwen/qwen3.8-27b
     attempts = []
-    openrouter_payloads = []
+    payloads = []
     openrouter_headers = []
 
     def fake_chain_to_groq(url, json=None, headers=None, timeout=None):
         attempts.append((url, json["model"], headers.get("Authorization")))
+        payloads.append(json)
         if "openrouter.ai" in url:
-            openrouter_payloads.append(json)
             openrouter_headers.append(headers)
         if "groq.com" in url:
             return _mock_chat_response(
@@ -234,32 +266,36 @@ def test_fallback_chain_gemini_to_openrouter_to_groq_qwen(client, auth_headers_a
     assert res.status_code == 200
     assert attempts == [
         ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-custom-override", "Bearer gem-secret-test"),
-        ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", vision.GEMINI_FALLBACK_MODEL, "Bearer gem-secret-test"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-flash-lite-latest", "Bearer gem-secret-test"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-3.5-flash-lite", "Bearer gem-secret-test"),
         ("https://openrouter.ai/api/v1/chat/completions", "particle-ai/particle-1:free", "Bearer or-secret-test"),
+        ("https://openrouter.ai/api/v1/chat/completions", "openrouter/free", "Bearer or-secret-test"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemma-4-31b-it", "Bearer gem-secret-test"),
         ("https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3.8-27b", "Bearer groq-secret-test"),
     ]
-    assert openrouter_payloads[0]["models"] == [
-        "google/gemma-4-31b-it:free",
-        "google/gemma-4-26b-a4b-it:free",
-    ]
-    assert openrouter_payloads[0]["temperature"] == 0.2
+    assert "models" not in payloads[3]
+    assert payloads[3]["temperature"] == 0.2
+    assert payloads[5]["reasoning_effort"] == "none"
+    assert payloads[5]["max_tokens"] == vision.GEMMA_MAX_TOKENS
+    assert "reasoning_effort" not in payloads[1]
+    assert "reasoning_effort" not in payloads[2]
     assert openrouter_headers[0]["X-Title"] == settings.PROJECT_NAME
     assert openrouter_headers[0]["HTTP-Referer"].startswith("http")
     assert res.json()["attributes"]["category"] == "Lab Equipment & Calculators"
 
-    # 2. Gemini times out -> OpenRouter succeeds (Groq is NOT called)
+    # 2. Primary times out -> step 2 (gemini-flash-lite-latest) succeeds immediately
     or_attempts = []
 
-    def fake_timeout_to_openrouter(url, json=None, headers=None, timeout=None):
+    def fake_timeout_to_step2(url, json=None, headers=None, timeout=None):
         or_attempts.append((url, json["model"]))
-        if "generativelanguage.googleapis.com" in url:
+        if len(or_attempts) == 1:
             raise httpx.ReadTimeout("timeout")
         return _mock_chat_response(
             '{"title":"Study Lamp","description":"Warm LED desk lamp.",'
             '"category":"Hostel & Room Essentials","condition":"Like New"}'
         )
 
-    monkeypatch.setattr(httpx, "post", fake_timeout_to_openrouter)
+    monkeypatch.setattr(httpx, "post", fake_timeout_to_step2)
     res2 = client.post(
         "/ai/suggest-listing",
         files={"file": ("lamp.jpg", io.BytesIO(VALID_JPEG), "image/jpeg")},
@@ -268,7 +304,7 @@ def test_fallback_chain_gemini_to_openrouter_to_groq_qwen(client, auth_headers_a
     assert res2.status_code == 200
     assert or_attempts == [
         ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-custom-override"),
-        ("https://openrouter.ai/api/v1/chat/completions", "particle-ai/particle-1:free"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-flash-lite-latest"),
     ]
     assert res2.json()["title"] == "Study Lamp"
 

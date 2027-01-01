@@ -29,7 +29,6 @@ for _ext_key in (
     "OPENROUTER_MODEL",
     "GROQ_API_KEY",
     "GROQ_MODEL",
-    "OPENAI_API_KEY",
     "VISION_API_URL",
     "VISION_API_KEY",
     "VISION_MODEL",

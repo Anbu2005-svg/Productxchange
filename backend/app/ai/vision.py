@@ -1,12 +1,14 @@
 """Step 7a: image -> structured attributes (+ title/description in one call).
 
 Fallback chain (includes only providers with configured credentials):
-1. Custom VISION_API_URL / LLM_API_URL (if set explicitly)
-2. Google AI Studio Gemini (GEMINI_API_KEY): gemini-3.5-flash-lite -> gemini-flash-lite-latest (on 503)
-3. OpenRouter (OPENROUTER_API_KEY): particle-ai/particle-1:free with native OpenRouter fallback
-   to google/gemma-4-31b-it:free -> google/gemma-4-26b-a4b-it:free
-4. Groq (GROQ_API_KEY): qwen/qwen3.8-27b
-5. OpenAI (OPENAI_API_KEY): gpt-4o-mini
+0. Custom VISION_API_URL / LLM_API_URL (if set explicitly)
+1. Google AI Studio (GEMINI_API_KEY): gemma-4-26b-a4b-it (reasoning_effort="none")
+2. Google AI Studio (GEMINI_API_KEY): gemini-flash-lite-latest
+3. Google AI Studio (GEMINI_API_KEY): gemini-3.5-flash-lite
+4. OpenRouter (OPENROUTER_API_KEY): particle-ai/particle-1:free
+5. OpenRouter (OPENROUTER_API_KEY): openrouter/free
+6. Google AI Studio (GEMINI_API_KEY): gemma-4-31b-it (reasoning_effort="none")
+7. Groq (GROQ_API_KEY): qwen/qwen3.8-27b
 
 Without any configured provider, returns an empty dict so manual listing entry keeps working.
 """
@@ -14,6 +16,7 @@ import base64
 import json
 import logging
 import os
+from typing import Callable
 from urllib.parse import urlparse
 import httpx
 
@@ -22,22 +25,21 @@ from app.core.config import settings
 logger = logging.getLogger("productxchange.ai")
 
 GEMINI_OPENAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
-GEMINI_FALLBACK_MODEL = "gemini-flash-lite-latest"
+GEMINI_DEFAULT_MODEL = "gemma-4-26b-a4b-it"
+GEMINI_FLASH_LITE_LATEST_MODEL = "gemini-flash-lite-latest"
+GEMINI_FLASH_LITE_MODEL = "gemini-3.5-flash-lite"
+GEMINI_GEMMA_31B_MODEL = "gemma-4-31b-it"
+GEMINI_FALLBACK_MODEL = GEMINI_FLASH_LITE_LATEST_MODEL
+GEMMA_FAST_TIMEOUT_SECONDS = 15
+GEMMA_MAX_TOKENS = 1024
 
 OPENROUTER_OPENAI_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_DEFAULT_MODEL = "particle-ai/particle-1:free"
-OPENROUTER_FALLBACK_MODELS = (
-    "google/gemma-4-31b-it:free",
-    "google/gemma-4-26b-a4b-it:free",
-)
+OPENROUTER_ROUTER_MODEL = "openrouter/free"
 OPENROUTER_TIMEOUT_SECONDS = 18
 
 GROQ_OPENAI_URL = "https://api.groq.com/openai/v1"
 GROQ_DEFAULT_MODEL = "qwen/qwen3.8-27b"
-
-OPENAI_URL = "https://api.openai.com/v1"
-OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
 
 CATEGORIES = (
     "Textbooks & Study Material",
@@ -88,8 +90,6 @@ def _default_model_for_url(api_url: str) -> str:
         return OPENROUTER_DEFAULT_MODEL
     if host == "api.groq.com" or host.endswith(".groq.com"):
         return GROQ_DEFAULT_MODEL
-    if host == "api.openai.com" or host.endswith(".openai.com"):
-        return OPENAI_DEFAULT_MODEL
     if urlparse(api_url).port == 11434:
         return "llama3.2-vision"
     return "Qwen/Qwen3-VL-8B-Instruct"
@@ -98,26 +98,28 @@ def _default_model_for_url(api_url: str) -> str:
 def resolve_provider_chain(url_var: str, key_var: str, model_var: str) -> list[tuple[str, str, str, str]]:
     """Build ordered list of (provider, api_url, api_key, model) candidates from configured keys/URLs."""
     chain: list[tuple[str, str, str, str]] = []
-    seen_urls: set[str] = set()
+    seen_entries: set[tuple[str, str]] = set()
 
     gemini_key = _cfg("GEMINI_API_KEY")
     openrouter_key = _cfg("OPENROUTER_API_KEY")
     openrouter_model = _cfg("OPENROUTER_MODEL") or OPENROUTER_DEFAULT_MODEL
     groq_key = _cfg("GROQ_API_KEY")
     groq_model = _cfg("GROQ_MODEL") or GROQ_DEFAULT_MODEL
-    openai_key = _cfg("OPENAI_API_KEY")
     explicit_url = _cfg(url_var)
     explicit_key = _cfg(key_var)
     explicit_model = _cfg(model_var)
 
     def _add(provider: str, api_url: str, api_key: str, default_model: str):
         normalized = api_url.rstrip("/")
-        if not normalized or normalized in seen_urls:
+        if not normalized:
             return
-        seen_urls.add(normalized)
-        # Apply generic VISION_MODEL/LLM_MODEL only to the primary entry so a Gemini model
-        # override is never mistakenly sent to OpenRouter or Groq during fallback.
+        # Apply generic VISION_MODEL/LLM_MODEL only to the primary entry so a model
+        # override is never mistakenly sent to unrelated fallback providers.
         model = explicit_model if (explicit_model and not chain) else default_model
+        entry_key = (normalized, model)
+        if entry_key in seen_entries:
+            return
+        seen_entries.add(entry_key)
         chain.append((provider, normalized, api_key, model))
 
     if explicit_url:
@@ -132,20 +134,31 @@ def resolve_provider_chain(url_var: str, key_var: str, model_var: str) -> list[t
                 key = openrouter_key
             elif host == "api.groq.com" or host.endswith(".groq.com"):
                 key = groq_key
-            elif host == "api.openai.com" or host.endswith(".openai.com"):
-                key = openai_key
             else:
                 key = ""
         _add("custom", explicit_url, key, _default_model_for_url(explicit_url))
 
+    # 1. Google AI Studio gemma-4-26b-a4b-it (reasoning_effort="none")
     if gemini_key:
         _add("gemini", GEMINI_OPENAI_URL, gemini_key, GEMINI_DEFAULT_MODEL)
+    # 2. Gemini gemini-flash-lite-latest
+    if gemini_key:
+        _add("gemini", GEMINI_OPENAI_URL, gemini_key, GEMINI_FLASH_LITE_LATEST_MODEL)
+    # 3. Gemini gemini-3.5-flash-lite
+    if gemini_key:
+        _add("gemini", GEMINI_OPENAI_URL, gemini_key, GEMINI_FLASH_LITE_MODEL)
+    # 4. OpenRouter particle-ai/particle-1:free
     if openrouter_key:
         _add("openrouter", OPENROUTER_OPENAI_URL, openrouter_key, openrouter_model)
+    # 5. OpenRouter openrouter/free
+    if openrouter_key:
+        _add("openrouter", OPENROUTER_OPENAI_URL, openrouter_key, OPENROUTER_ROUTER_MODEL)
+    # 6. Google AI Studio gemma-4-31b-it (reasoning_effort="none")
+    if gemini_key:
+        _add("gemini", GEMINI_OPENAI_URL, gemini_key, GEMINI_GEMMA_31B_MODEL)
+    # 7. Groq qwen/qwen3.8-27b (final fallback)
     if groq_key:
         _add("groq", GROQ_OPENAI_URL, groq_key, groq_model)
-    if openai_key:
-        _add("openai", OPENAI_URL, openai_key, OPENAI_DEFAULT_MODEL)
 
     return chain
 
@@ -183,6 +196,19 @@ def parse_json_object(text: str) -> dict:
         return {}
 
 
+def _extract_json_from_response(r: httpx.Response) -> dict:
+    try:
+        data = r.json()
+    except ValueError:
+        return {}
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices:
+        return {}
+    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+    text = message.get("content") if isinstance(message, dict) else None
+    return parse_json_object(text)
+
+
 def post_chat_completion(
     api_url: str,
     api_key: str,
@@ -190,36 +216,24 @@ def post_chat_completion(
     messages: list,
     timeout: int = 30,
 ) -> httpx.Response:
-    """POST to one OpenAI-compatible endpoint (retries Gemini once on HTTP 503)."""
+    """POST to one OpenAI-compatible endpoint with provider/model-specific options."""
     url = chat_completions_url(api_url)
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     payload: dict = {"model": model, "messages": messages, "temperature": 0.2}
     req_timeout = timeout
 
     host = _url_hostname(api_url)
-    if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+    if host == "generativelanguage.googleapis.com" and model.startswith("gemma-4-"):
+        payload["reasoning_effort"] = "none"
+        payload["max_tokens"] = GEMMA_MAX_TOKENS
+        if model == GEMINI_DEFAULT_MODEL:
+            req_timeout = min(timeout, GEMMA_FAST_TIMEOUT_SECONDS)
+    elif host == "openrouter.ai" or host.endswith(".openrouter.ai"):
         headers["HTTP-Referer"] = settings.frontend_link("").rstrip("/")
         headers["X-Title"] = settings.PROJECT_NAME
         req_timeout = min(timeout, OPENROUTER_TIMEOUT_SECONDS)
-        if not _cfg("OPENROUTER_MODEL"):
-            fallbacks = [m for m in OPENROUTER_FALLBACK_MODELS if m != model]
-            if fallbacks:
-                payload["models"] = fallbacks
 
     r = httpx.post(url, json=payload, headers=headers, timeout=req_timeout)
-    if (
-        r.status_code == 503
-        and _url_hostname(api_url) == "generativelanguage.googleapis.com"
-        and model != GEMINI_FALLBACK_MODEL
-    ):
-        logger.warning("Gemini model %s returned 503; retrying with %s", model, GEMINI_FALLBACK_MODEL)
-        retry_payload = {**payload, "model": GEMINI_FALLBACK_MODEL}
-        r = httpx.post(
-            url,
-            json=retry_payload,
-            headers=headers,
-            timeout=req_timeout,
-        )
     r.raise_for_status()
     return r
 
@@ -230,16 +244,30 @@ def post_chat_with_fallback(
     model_var: str,
     messages: list,
     timeout: int = 30,
+    validate_response: Callable[[httpx.Response], bool] | None = None,
 ) -> httpx.Response | None:
-    """Try configured AI providers in order (Gemini -> OpenRouter -> Groq -> OpenAI)."""
+    """Try configured AI models in the exact fallback order on HTTP errors or invalid responses."""
     chain = resolve_provider_chain(url_var, key_var, model_var)
     if not chain:
         return None
 
     last_exc: httpx.HTTPError | None = None
+    last_response: httpx.Response | None = None
     for idx, (provider, api_url, api_key, model) in enumerate(chain):
         try:
-            return post_chat_completion(api_url, api_key, model, messages, timeout=timeout)
+            resp = post_chat_completion(api_url, api_key, model, messages, timeout=timeout)
+            last_response = resp
+            if validate_response is None or validate_response(resp):
+                return resp
+            if idx + 1 < len(chain):
+                next_provider, _, _, next_model = chain[idx + 1]
+                logger.warning(
+                    "AI provider %s (%s) returned invalid/empty JSON; falling back to %s (%s)",
+                    provider,
+                    model,
+                    next_provider,
+                    next_model,
+                )
         except httpx.HTTPError as exc:
             last_exc = exc
             if idx + 1 < len(chain):
@@ -252,6 +280,8 @@ def post_chat_with_fallback(
                     next_provider,
                     next_model,
                 )
+    if last_response is not None:
+        return last_response
     if last_exc is not None:
         raise last_exc
     return None
@@ -269,16 +299,14 @@ def analyze_image(image_bytes: bytes) -> dict:
             ],
         }
     ]
-    r = post_chat_with_fallback("VISION_API_URL", "VISION_API_KEY", "VISION_MODEL", messages, timeout=30)
+    r = post_chat_with_fallback(
+        "VISION_API_URL",
+        "VISION_API_KEY",
+        "VISION_MODEL",
+        messages,
+        timeout=30,
+        validate_response=lambda resp: bool(_extract_json_from_response(resp)),
+    )
     if r is None:
         return {}
-    try:
-        data = r.json()
-    except ValueError:
-        return {}
-    choices = data.get("choices") if isinstance(data, dict) else None
-    if not isinstance(choices, list) or not choices:
-        return {}
-    message = choices[0].get("message") if isinstance(choices[0], dict) else None
-    text = message.get("content") if isinstance(message, dict) else None
-    return parse_json_object(text)
+    return _extract_json_from_response(r)

@@ -374,10 +374,10 @@ def test_handshake_nonce_cumulative_lockout_and_saved_search_cap(
     assert db.query(Notification).filter_by(user_id=user_b.id, type="HANDSHAKE_LOCKED").count() == 1
 
 
-# 10. AI custom URL never leaks cloud API keys (GEMINI_API_KEY / OPENAI_API_KEY)
+# 10. AI custom URL never leaks cloud API keys (GEMINI_API_KEY / GROQ_API_KEY)
 def test_ai_custom_url_does_not_leak_cloud_api_keys(monkeypatch):
     for key in (
-        "GEMINI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY",
+        "GEMINI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY",
         "VISION_API_URL", "VISION_API_KEY", "VISION_MODEL", "LLM_API_URL", "LLM_API_KEY", "LLM_MODEL",
     ):
         monkeypatch.delenv(key, raising=False)

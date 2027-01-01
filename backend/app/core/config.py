@@ -158,7 +158,6 @@ class Settings(BaseSettings):
     OPENROUTER_MODEL: str = ""
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = ""
-    OPENAI_API_KEY: str = ""
     VISION_API_URL: str = ""
     VISION_API_KEY: str = ""
     VISION_MODEL: str = ""
