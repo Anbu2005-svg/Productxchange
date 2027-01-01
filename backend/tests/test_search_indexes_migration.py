@@ -132,23 +132,28 @@ def test_downgrade_drops_four_indexes_and_preserves_pg_trgm(monkeypatch):
 
 
 def test_indexes_cover_products_router_ilike_columns():
-    products_router = Path(__file__).resolve().parents[1] / "app" / "routers" / "products.py"
-    tree = ast.parse(products_router.read_text(encoding="utf-8"), filename=str(products_router))
-    model_to_table = {"Product": "products", "User": "users"}
+    backend_app = Path(__file__).resolve().parents[1] / "app"
+    target_files = (
+        backend_app / "routers" / "products.py",
+        backend_app / "ai" / "search.py",
+    )
+    model_to_table = {"Product": "products", "product_model": "products", "User": "users"}
 
     ilike_targets: set[tuple[str, str]] = set()
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "ilike"
-            and isinstance(node.func.value, ast.Attribute)
-            and isinstance(node.func.value.value, ast.Name)
-        ):
-            model = node.func.value.value.id
-            column = node.func.value.attr
-            assert model in model_to_table, f"Unmapped ILIKE model: {model}.{column}"
-            ilike_targets.add((model_to_table[model], column))
+    for file_path in target_files:
+        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "ilike"
+                and isinstance(node.func.value, ast.Attribute)
+                and isinstance(node.func.value.value, ast.Name)
+            ):
+                model = node.func.value.value.id
+                column = node.func.value.attr
+                assert model in model_to_table, f"Unmapped ILIKE model: {model}.{column}"
+                ilike_targets.add((model_to_table[model], column))
 
     indexed_targets = {(table, column) for _, table, column in EXPECTED_INDEXES}
     assert ilike_targets == indexed_targets

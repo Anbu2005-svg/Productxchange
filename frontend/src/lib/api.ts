@@ -361,11 +361,40 @@ export async function triggerTestPush(): Promise<{ success: boolean; title: stri
   });
 }
 
+export type PriceRangeSuggestion = {
+  min: number;
+  max: number;
+  suggested: number;
+  source: "completed_deals" | "market_active" | "ai_estimate";
+  sample_size: number;
+};
+
+export type ChatSafetyWarning = {
+  level: "caution" | "high";
+  code: string;
+  message: string;
+};
+
+export type ParsedSearchFilters = {
+  q: string | null;
+  category: string | null;
+  condition: string | null;
+  transaction_type: "BUY" | "EXCHANGE" | "RENT" | "DONATE" | null;
+  min_price: number | null;
+  max_price: number | null;
+  has_3d: boolean | null;
+  source: "local" | "ai";
+};
+
 export async function suggestListingAI(file: File): Promise<{
   attributes?: Record<string, any>;
   title?: string;
   description?: string;
-  suggested_price?: number;
+  suggested_price?: number | null;
+  suggested_price_range?: PriceRangeSuggestion | null;
+  condition_notes?: string[];
+  safety_flag?: "ok" | "review";
+  safety_reason?: string | null;
 }> {
   const formData = new FormData();
   formData.append("file", file);
@@ -373,6 +402,17 @@ export async function suggestListingAI(file: File): Promise<{
     method: "POST",
     body: formData,
   });
+}
+
+export async function parseSearchAI(query: string): Promise<ParsedSearchFilters> {
+  return api("/ai/parse-search", {
+    method: "POST",
+    body: JSON.stringify({ query }),
+  });
+}
+
+export async function getSwapSuggestions(productId: number, limit = 4): Promise<Product[]> {
+  return api(`/products/${productId}/swap-suggestions?limit=${encodeURIComponent(String(limit))}`);
 }
 
 export type Product = {

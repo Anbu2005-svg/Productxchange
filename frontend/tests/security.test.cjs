@@ -203,6 +203,25 @@ test("Chat keeps VoiceCallModal intact and adds private WhatsApp-style voice mes
   assert.ok(playerSrc.includes("${API_BASE}/chat/conversations/${conversationId}/voice/${voiceNote.id}"));
 });
 
+test("Lightweight AI, smart search, swap suggestions, and chat safety tips render safely without raw HTML", () => {
+  const newListingSrc = source("src/app/listings/new/page.tsx");
+  assert.ok(newListingSrc.includes("suggested_price_range"), "listing wizard must show fair price range");
+  assert.ok(newListingSrc.includes("condition_notes"), "listing wizard must show photo condition notes");
+  assert.ok(newListingSrc.includes("aiSafetyWarning"), "listing wizard must show advisory review notice");
+  assert.ok(!newListingSrc.includes("dangerouslySetInnerHTML"));
+
+  const homeSrc = source("src/app/page.tsx");
+  assert.ok(homeSrc.includes("parseSearchAI"), "home search bar must wire smart filter parser");
+  assert.ok(!homeSrc.includes("dangerouslySetInnerHTML"));
+
+  const detailSrc = source("src/app/listings/[id]/page.tsx");
+  assert.ok(detailSrc.includes("getSwapSuggestions"), "exchange listing page must load swap suggestions");
+
+  const chatSrc = source("src/app/chat/[id]/page.tsx");
+  assert.ok(chatSrc.includes("msg.safety_warning"), "chat page must display advisory safety tips");
+  assert.ok(!chatSrc.includes("dangerouslySetInnerHTML"));
+});
+
 test("only public static files are cached and old private caches are purged", async () => {
   const events = {};
   const writes = [];

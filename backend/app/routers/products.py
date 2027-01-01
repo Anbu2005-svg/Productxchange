@@ -29,6 +29,8 @@ from app.models.transaction import Transaction, TransactionState
 from app.models.report import Block
 from app.schemas.product import ProductCreate, ProductUpdate, ProductOut
 from app.routers.saved_searches import notify_matching_searches
+from app.ai.search import build_hybrid_search_clauses
+from app.ai.recommendation import recommend_products_sql, find_swap_suggestions
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -272,16 +274,19 @@ def list_products(
     college: Optional[str] = None,
     has_3d: Optional[bool] = None,
     q: Optional[str] = None,
+    sort: Optional[str] = Query(default=None, pattern="^(recent|relevance|price_asc|price_desc)$"),
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
     user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
-    """Browse/filter active listings with blocked users excluded, campus filter, 3D filter, and pagination."""
+    """Browse/filter active listings with hybrid pg_trgm/FTS search, campus filter, 3D filter, and pagination."""
     if min_price is not None and max_price is not None and min_price > max_price:
         raise HTTPException(status_code=400, detail="min_price cannot be greater than max_price")
 
     condition = (condition.strip() or None) if condition is not None else None
+    q_norm = q.strip() if (q and q.strip()) else None
+    effective_sort = sort or ("relevance" if q_norm else "recent")
     has_auth_credential = bool(
         request.headers.get("authorization") or request.cookies.get("access_token")
     )
@@ -299,7 +304,8 @@ def list_products(
             max_price=float(max_price) if max_price is not None else None,
             college=college.strip() if college is not None else None,
             has_3d=has_3d,
-            q=q.strip() if q is not None else None,
+            q=q_norm,
+            sort=effective_sort,
             skip=int(skip),
             limit=int(limit),
         )
@@ -323,22 +329,33 @@ def list_products(
         query = query.filter(Product.transaction_type == transaction_type)
     if condition:
         safe_condition = _escape_like_pattern(condition)
-        query = query.filter(Product.condition.ilike(f"%{safe_condition}%"))
+        query = query.filter(Product.condition.ilike(f"%{safe_condition}%", escape="\\"))
     if min_price is not None:
         query = query.filter(Product.price >= min_price)
     if max_price is not None:
         query = query.filter(Product.price <= max_price)
     if college and college.strip() and college.strip().upper() != "ALL":
         safe_college = _escape_like_pattern(college.strip())
-        query = query.filter(User.college.ilike(f"%{safe_college}%"))
+        query = query.filter(User.college.ilike(f"%{safe_college}%", escape="\\"))
     if has_3d is not None:
         query = query.filter(Product.has_3d == has_3d)
-    if q and q.strip():
-        safe_q = _escape_like_pattern(q.strip())
-        like = f"%{safe_q}%"
-        query = query.filter(or_(Product.title.ilike(like), Product.description.ilike(like)))
 
-    products = query.order_by(Product.created_at.desc()).offset(skip).limit(limit + 1).all()
+    relevance_score = None
+    if q_norm:
+        match_clause, relevance_score = build_hybrid_search_clauses(db, Product, q_norm)
+        if match_clause is not None:
+            query = query.filter(match_clause)
+
+    if effective_sort == "relevance" and relevance_score is not None:
+        ordered_query = query.order_by(relevance_score.desc(), Product.created_at.desc())
+    elif effective_sort == "price_asc":
+        ordered_query = query.order_by(Product.price.asc().nullslast(), Product.created_at.desc())
+    elif effective_sort == "price_desc":
+        ordered_query = query.order_by(Product.price.desc().nullslast(), Product.created_at.desc())
+    else:
+        ordered_query = query.order_by(Product.created_at.desc())
+
+    products = ordered_query.offset(skip).limit(limit + 1).all()
     has_more = len(products) > limit
     items = products[:limit]
 
@@ -392,14 +409,14 @@ def nearby_products(
     college: Optional[str] = None,
     has_3d: Optional[bool] = None,
     q: Optional[str] = None,
-    sort: str = Query(default="distance", pattern="^(distance|recent)$"),
+    sort: str = Query(default="distance", pattern="^(distance|recent|relevance)$"),
     limit: int = Query(default=30, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
     """
-    PostGIS distance filter + optional keyword search with blocked user exclusion,
+    PostGIS distance filter + hybrid pg_trgm/FTS/proximity search with blocked user exclusion,
     campus filter, 3D filter, advanced filters, and pickup privacy protection.
     """
     if min_price is not None and max_price is not None and min_price > max_price:
@@ -422,22 +439,28 @@ def nearby_products(
         query = query.filter(Product.transaction_type == transaction_type)
     if condition:
         safe_condition = _escape_like_pattern(condition.strip())
-        query = query.filter(Product.condition.ilike(f"%{safe_condition}%"))
+        query = query.filter(Product.condition.ilike(f"%{safe_condition}%", escape="\\"))
     if min_price is not None:
         query = query.filter(Product.price >= min_price)
     if max_price is not None:
         query = query.filter(Product.price <= max_price)
     if college and college.strip() and college.strip().upper() != "ALL":
         safe_college = _escape_like_pattern(college.strip())
-        query = query.filter(User.college.ilike(f"%{safe_college}%"))
+        query = query.filter(User.college.ilike(f"%{safe_college}%", escape="\\"))
     if has_3d is not None:
         query = query.filter(Product.has_3d == has_3d)
-    if q and q.strip():
-        safe_q = _escape_like_pattern(q.strip())
-        like = f"%{safe_q}%"
-        query = query.filter(or_(Product.title.ilike(like), Product.description.ilike(like)))
 
-    if sort == "distance":
+    relevance_score = None
+    if q and q.strip():
+        match_clause, relevance_score = build_hybrid_search_clauses(
+            db, Product, q.strip(), distance_expr=distance_expr, radius_km=float(radius_km)
+        )
+        if match_clause is not None:
+            query = query.filter(match_clause)
+
+    if sort == "relevance" and relevance_score is not None:
+        query = query.order_by(relevance_score.desc(), distance_expr.asc())
+    elif sort == "distance":
         query = query.order_by(distance_expr.asc())
     else:
         query = query.order_by(Product.created_at.desc())
@@ -520,47 +543,61 @@ def recommended_products(
     user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
-    """Content-based recommendations: items in categories the user has interacted with."""
-    category_list = []
-    if user:
-        bought_categories = (
-            db.query(Product.category)
-            .join(Transaction, Transaction.product_id == Product.id)
-            .filter(
-                (Transaction.buyer_id == user.id) | (Transaction.seller_id == user.id),
-            )
-            .distinct()
-            .all()
-        )
-        category_list = [c[0] for c in bought_categories if c[0]]
-
-    query = db.query(Product).options(_FEED_SELLER_LOAD_OPTION, *_FEED_DEFERRED_COLUMNS).filter(
-        Product.status == ProductStatus.ACTIVE,
+    """Lightweight SQL multi-signal recommendations (deals, saved items, saved searches, campus, recency)."""
+    products = recommend_products_sql(
+        db,
+        user,
+        feed_seller_load_option=_FEED_SELLER_LOAD_OPTION,
+        feed_deferred_columns=_FEED_DEFERRED_COLUMNS,
+        limit=6,
     )
-    if user:
-        query = query.filter(Product.seller_id != user.id)
-    query = _apply_blocked_filters(query, user, db)
-
-    if category_list:
-        matching = query.filter(Product.category.in_(category_list)).order_by(Product.created_at.desc()).limit(6).all()
-        remaining_ids = {p.id for p in matching}
-        if len(matching) < 6:
-            filler = (
-                query.filter(Product.id.not_in(remaining_ids))
-                .order_by(Product.created_at.desc())
-                .limit(6 - len(matching))
-                .all()
-            )
-            matching.extend(filler)
-        products = matching
-    else:
-        products = query.order_by(Product.created_at.desc()).limit(6).all()
-
     saved_ids, confirmed_ids = _fetch_product_batch_context(db, products, user)
-
     return [
         _sanitize_product_out(p, user, db, saved_ids=saved_ids, confirmed_ids=confirmed_ids)
         for p in products
+    ]
+
+
+@router.get("/{product_id}/swap-suggestions", response_model=List[ProductOut])
+def swap_suggestions(
+    product_id: int,
+    limit: int = Query(default=6, ge=1, le=12),
+    user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
+    """Suggest comparable active EXCHANGE listings for barter swaps (privacy & block safe)."""
+    source = (
+        db.query(Product)
+        .options(_FEED_SELLER_LOAD_OPTION, *_FEED_DEFERRED_COLUMNS)
+        .filter(Product.id == product_id)
+        .first()
+    )
+    if not source or source.status == ProductStatus.REMOVED:
+        raise HTTPException(status_code=404, detail="Product not found")
+    if source.seller and source.seller.is_blocked_flag:
+        raise HTTPException(status_code=404, detail="Product not found")
+    if user:
+        is_blocked = db.query(Block).filter(
+            or_(
+                (Block.blocker_id == user.id) & (Block.blocked_id == source.seller_id),
+                (Block.blocker_id == source.seller_id) & (Block.blocked_id == user.id),
+            )
+        ).first()
+        if is_blocked:
+            raise HTTPException(status_code=404, detail="Product not found")
+
+    matches = find_swap_suggestions(
+        db,
+        source,
+        user,
+        feed_seller_load_option=_FEED_SELLER_LOAD_OPTION,
+        feed_deferred_columns=_FEED_DEFERRED_COLUMNS,
+        limit=limit,
+    )
+    saved_ids, confirmed_ids = _fetch_product_batch_context(db, matches, user)
+    return [
+        _sanitize_product_out(p, user, db, saved_ids=saved_ids, confirmed_ids=confirmed_ids)
+        for p in matches
     ]
 
 

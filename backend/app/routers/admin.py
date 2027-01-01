@@ -8,6 +8,7 @@ from sqlalchemy import func, or_
 
 from app.core.database import get_db
 from app.core.public_cache import invalidate_public_catalog_cache
+from app.core.safety import detect_listing_safety_flag
 from app.core.security import get_current_admin, sanitize_text
 from app.models.user import User
 from app.models.product import Product, ProductStatus
@@ -147,6 +148,34 @@ def unsuspend_user(user_id: int, db: Session = Depends(get_db)):
     db.commit()
     invalidate_public_catalog_cache()
     return {"message": "User reinstated"}
+
+
+@router.get("/flagged-listings")
+def flagged_listings(
+    limit: int = Query(default=100, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    """Advisory moderation queue scanning recent active listings with local safety heuristics (never auto-deletes)."""
+    recent = (
+        db.query(Product.id, Product.seller_id, Product.title, Product.description, Product.category, Product.created_at)
+        .filter(Product.status == ProductStatus.ACTIVE)
+        .order_by(Product.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    flagged = []
+    for pid, seller_id, title, desc, category, created_at in recent:
+        reason = detect_listing_safety_flag(title or "", desc or "")
+        if reason:
+            flagged.append({
+                "id": pid,
+                "seller_id": seller_id,
+                "title": title,
+                "category": category,
+                "safety_reason": reason,
+                "created_at": str(created_at) if created_at else None,
+            })
+    return {"flagged": flagged, "scanned_count": len(recent)}
 
 
 @router.post("/listings/{product_id}/remove")

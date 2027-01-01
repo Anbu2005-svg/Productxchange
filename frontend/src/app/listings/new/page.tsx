@@ -10,6 +10,7 @@ import {
   uploadProductImageWithAngle,
   convertProductTo3D,
   suggestListingAI,
+  PriceRangeSuggestion,
   compressImage,
   getToken,
 } from "@/lib/api";
@@ -110,6 +111,9 @@ export default function NewListingPage() {
   const [showCameraModal, setShowCameraModal] = useState(false);
   const [analyzingAI, setAnalyzingAI] = useState(false);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [aiPriceRange, setAiPriceRange] = useState<PriceRangeSuggestion | null>(null);
+  const [aiConditionNotes, setAiConditionNotes] = useState<string[]>([]);
+  const [aiSafetyWarning, setAiSafetyWarning] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastSaved, setLastSaved] = useState<string | null>(null);
@@ -223,12 +227,26 @@ export default function NewListingPage() {
 
     setAnalyzingAI(true);
     setAiNotice(null);
+    setAiPriceRange(null);
+    setAiConditionNotes([]);
+    setAiSafetyWarning(null);
     setError(null);
 
     try {
       const preparedPhoto = await compressImage(targetPhoto, 1280, 1280, 0.8);
       const res = await suggestListingAI(preparedPhoto);
-      if (res.title || res.description || res.suggested_price) {
+      if (Array.isArray(res.condition_notes)) {
+        setAiConditionNotes(res.condition_notes.slice(0, 6));
+      }
+      if (res.suggested_price_range) {
+        setAiPriceRange(res.suggested_price_range);
+      }
+      if (res.safety_flag === "review") {
+        setAiSafetyWarning(
+          res.safety_reason || "Please double-check that this item complies with campus marketplace rules."
+        );
+      }
+      if (res.title || res.description || res.suggested_price || res.suggested_price_range) {
         const matchedCategory = CATEGORIES.find(
           (c) => c.toLowerCase() === String(res.attributes?.category || "").toLowerCase()
         );
@@ -238,11 +256,11 @@ export default function NewListingPage() {
           ...prev,
           title: res.title || prev.title,
           description: res.description || prev.description,
-          price: res.suggested_price != null ? String(res.suggested_price) : prev.price,
+          price: res.suggested_price != null ? String(Math.round(res.suggested_price)) : prev.price,
           category: matchedCategory || prev.category,
           condition: matchedCondition || prev.condition,
         }));
-        setAiNotice("Suggested title, description and category generated from your photo. You can edit them in the next steps.");
+        setAiNotice("Suggested title, description, category, condition notes, and fair price range generated from your photo. You can edit everything in the next steps.");
       } else {
         setAiNotice("No automatic suggestions found. Please fill in the details manually.");
       }
@@ -666,6 +684,27 @@ export default function NewListingPage() {
                 {aiNotice}
               </div>
             )}
+
+            {aiSafetyWarning && (
+              <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning-subtle p-3 text-xs text-warning">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={1.75} />
+                <div>
+                  <span className="font-semibold">Review notice: </span>
+                  <span>{aiSafetyWarning}</span>
+                </div>
+              </div>
+            )}
+
+            {aiConditionNotes.length > 0 && (
+              <div className="rounded-md border border-border bg-surface-muted p-3 text-xs">
+                <div className="font-medium text-text mb-1.5">Photo condition observations</div>
+                <ul className="list-disc pl-4 space-y-0.5 text-text-secondary">
+                  {aiConditionNotes.map((note, idx) => (
+                    <li key={idx}>{note}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
 
@@ -823,6 +862,30 @@ export default function NewListingPage() {
                       : "Zero platform fees. You receive 100% of the agreed amount."
                   }
                 />
+                {aiPriceRange && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/20 bg-primary-subtle px-3 py-2 text-xs">
+                    <div className="text-text">
+                      <span className="font-medium">Suggested fair range: </span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        ₹{new Intl.NumberFormat("en-IN").format(aiPriceRange.min)} – ₹{new Intl.NumberFormat("en-IN").format(aiPriceRange.max)}
+                      </span>
+                      <span className="ml-2 text-text-tertiary">
+                        {aiPriceRange.source === "completed_deals"
+                          ? `(${aiPriceRange.sample_size} completed deals)`
+                          : aiPriceRange.source === "market_active"
+                          ? `(${aiPriceRange.sample_size} active campus listings)`
+                          : "(AI estimate)"}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, price: String(Math.round(aiPriceRange.suggested)) })}
+                      className="rounded-sm bg-surface px-2 py-1 text-xs font-medium text-primary border border-primary/30 hover:bg-surface-muted"
+                    >
+                      Use ₹{new Intl.NumberFormat("en-IN").format(Math.round(aiPriceRange.suggested))}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

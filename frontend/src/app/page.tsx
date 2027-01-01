@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
-import { api, Product, getToken } from "@/lib/api";
+import { api, parseSearchAI, Product, getToken } from "@/lib/api";
 import { useToast } from "@/components/Toast";
 import ProductCard from "@/components/ProductCard";
 import { ProductCardSkeleton } from "@/components/Skeleton";
@@ -28,6 +28,7 @@ import {
   LayoutGrid,
   Loader2,
   Plus,
+  Sparkles,
 } from "lucide-react";
 
 const CampusMap = dynamic(() => import("@/components/CampusMap"), {
@@ -85,7 +86,52 @@ export default function HomePage() {
   const [page, setPage] = useState(0);
   const [viewMode, setViewMode] = useState<"grid" | "map">("grid");
   const [savingSearch, setSavingSearch] = useState(false);
+  const [parsingSearch, setParsingSearch] = useState(false);
   const { showToast } = useToast();
+
+  async function handleSmartSearch() {
+    const raw = query.trim();
+    if (!raw || parsingSearch) return;
+    setParsingSearch(true);
+    try {
+      const parsed = await parseSearchAI(raw);
+      const applied: string[] = [];
+      if (parsed.category) {
+        setSelectedCategory(parsed.category);
+        applied.push(parsed.category);
+      }
+      if (parsed.condition) {
+        setSelectedCondition(parsed.condition);
+        applied.push(parsed.condition);
+      }
+      if (parsed.transaction_type) {
+        setSelectedType(parsed.transaction_type);
+        applied.push(parsed.transaction_type);
+      }
+      if (parsed.min_price != null) {
+        setMinPrice(String(Math.round(parsed.min_price)));
+        applied.push(`≥₹${Math.round(parsed.min_price)}`);
+      }
+      if (parsed.max_price != null) {
+        setMaxPrice(String(Math.round(parsed.max_price)));
+        applied.push(`≤₹${Math.round(parsed.max_price)}`);
+      }
+      if (parsed.has_3d) {
+        setHas3DOnly(true);
+        applied.push("3D");
+      }
+      if (applied.length > 0) {
+        setQuery(parsed.q || "");
+        showToast(`Applied filters: ${applied.join(" · ")}`, "success");
+      } else {
+        showToast("Showing best matching results for your search.", "info");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not parse search filters.", "error");
+    } finally {
+      setParsingSearch(false);
+    }
+  }
   const filters = new URLSearchParams();
   if (query.trim()) filters.set("q", query.trim());
   if (selectedType !== "ALL") filters.set("transaction_type", selectedType);
@@ -375,17 +421,33 @@ export default function HomePage() {
           <Search className="absolute left-3.5 top-3 w-4 h-4 text-text-tertiary" />
           <input
             type="text"
-            placeholder="Search textbooks, calculators, bicycles, lab kits…"
+            placeholder="Search textbooks, calculators, or try 'chemistry book under 400 good'…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="w-full h-11 pl-10 pr-9 text-sm bg-surface text-text rounded-sm border border-border focus:border-primary focus:outline-none transition-colors placeholder:text-text-tertiary"
+            className="w-full h-11 pl-10 pr-24 text-sm bg-surface text-text rounded-sm border border-border focus:border-primary focus:outline-none transition-colors placeholder:text-text-tertiary"
           />
+          {query.trim().length >= 6 && (
+            <button
+              type="button"
+              onClick={handleSmartSearch}
+              disabled={parsingSearch}
+              title="Extract filters from search phrase"
+              className="absolute right-9 top-2 inline-flex items-center gap-1 h-7 px-2 rounded-sm border border-primary/25 bg-primary-subtle text-[11px] font-medium text-primary hover:opacity-90 disabled:opacity-60"
+            >
+              {parsingSearch ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Sparkles className="w-3 h-3" />
+              )}
+              <span className="hidden sm:inline">Smart</span>
+            </button>
+          )}
           {query && (
             <button
               type="button"
               onClick={() => setQuery("")}
               aria-label="Clear search"
-              className="absolute right-3 top-3 text-text-tertiary hover:text-text p-0.5"
+              className="absolute right-2.5 top-3 text-text-tertiary hover:text-text p-0.5"
             >
               <X className="w-4 h-4" />
             </button>

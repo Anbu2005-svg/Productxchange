@@ -96,6 +96,7 @@ RATE_LIMIT_RULES = {
     "/auth/otp/verify": (15, 300),       # 15 OTP verification attempts / 5 minutes per IP
     "/auth/users/": (30, 60),            # 30 profile lookups / minute per IP (anti-scraping)
     "/ai/suggest-listing": (20, 60),     # 20 AI suggestions / minute per IP
+    "/ai/parse-search": (20, 60),        # 20 smart search parses / minute per IP
     "/reports": (10, 60),                # 10 reports / minute per IP (prevents moderation spam)
     "/chat/conversations": (60, 60),     # 60 chat requests / minute per IP (anti-polling-DDoS)
 }

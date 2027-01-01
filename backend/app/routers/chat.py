@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, load_only
 from app.core.database import get_db
 from app.core.config import settings
 from app.core.media import MAX_VOICE_NOTE_BYTES, MAX_VOICE_NOTE_SECONDS, audio_ext_for_mime, validate_audio_bytes
+from app.core.safety import detect_chat_safety_warning
 from app.core.voice_crypto import decrypt_voice_bytes, encrypt_voice_bytes
 from app.core.security import get_current_user, decode_session, session_user_query, is_safe_image_url, sanitize_text
 from app.core.rate_limit import rate_limit_dependency, check_rate_limit
@@ -295,6 +296,7 @@ def _voice_note_meta(vn: Optional[VoiceNote]) -> Optional[dict]:
 
 
 def _serialize_message(msg: Message, voice_note: Optional[VoiceNote] = None) -> dict:
+    warning = None if voice_note else detect_chat_safety_warning(msg.content or "")
     return {
         "id": msg.id,
         "conversation_id": msg.conversation_id,
@@ -305,6 +307,7 @@ def _serialize_message(msg: Message, voice_note: Optional[VoiceNote] = None) -> 
         "read": bool(msg.read),
         "created_at": msg.created_at.isoformat() if msg.created_at else None,
         "voice_note": _voice_note_meta(voice_note),
+        "safety_warning": warning,
     }
 
 
@@ -602,17 +605,10 @@ async def send_message(conversation_id: int, payload: MessageCreate, user: User 
     db.refresh(msg)
 
     # Broadcast real-time message to active WebSocket listeners
-    msg_dict = {
-        "id": msg.id,
-        "conversation_id": msg.conversation_id,
-        "sender_id": msg.sender_id,
-        "content": msg.content,
-        "image_url": msg.image_url,
-        "created_at": msg.created_at.isoformat() if msg.created_at else None,
-    }
+    msg_dict = _serialize_message(msg)
     await manager.broadcast_chat(conversation_id, msg_dict)
 
-    return msg
+    return msg_dict
 
 
 @router.websocket("/ws/{conversation_id}")
@@ -730,14 +726,7 @@ async def websocket_chat(
             )
             db.commit()
             db.refresh(msg)
-            return {
-                "id": msg.id,
-                "conversation_id": msg.conversation_id,
-                "sender_id": msg.sender_id,
-                "content": msg.content,
-                "image_url": msg.image_url,
-                "created_at": msg.created_at.isoformat() if msg.created_at else None,
-            }
+            return _serialize_message(msg)
         finally:
             db.rollback()
 

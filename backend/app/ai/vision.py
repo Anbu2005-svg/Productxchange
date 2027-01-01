@@ -55,8 +55,13 @@ PROMPT = (
     "Identify this second-hand campus marketplace item and reply with JSON only (no markdown fences): "
     '{"title":"","description":"","product_type":"","brand":"","model":"",'
     f'"category":"one of: {", ".join(CATEGORIES)}",'
-    '"condition":"one of: Brand New, Like New, Good, Fair","features":[]}. '
-    "Keep title short (3-8 words) and description honest (2-3 short sentences)."
+    '"condition":"one of: Brand New, Like New, Good, Fair","features":[],'
+    '"condition_notes":["brief visible condition or defect notes, max 4"],'
+    '"price_min_inr":null,"price_max_inr":null,'
+    '"safety_flag":"ok or review","safety_reason":""}. '
+    "Keep title short (3-8 words), description honest (2-3 short sentences), "
+    "estimate realistic Indian second-hand student price range in INR integers, "
+    'and set safety_flag to "review" only if the image shows prohibited, dangerous, fake-ID, vape/alcohol, or non-product spam.'
 )
 
 

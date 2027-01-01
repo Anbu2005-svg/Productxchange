@@ -7,6 +7,7 @@ import dynamic from "next/dynamic";
 import {
   api,
   getCurrentUserCached,
+  getSwapSuggestions,
   Product,
   resolveImageUrl,
   User,
@@ -83,6 +84,7 @@ export default function ListingDetailPage() {
   const [reportDetails, setReportDetails] = useState("");
   const [submittingReport, setSubmittingReport] = useState(false);
   const [similarProducts, setSimilarProducts] = useState<Product[]>([]);
+  const [swapSuggestions, setSwapSuggestions] = useState<Product[]>([]);
   const [activeMediaTab, setActiveMediaTab] = useState<"2d" | "3d">("2d");
   const [isSaved, setIsSaved] = useState(false);
 
@@ -143,6 +145,13 @@ export default function ListingDetailPage() {
         setSimilarProducts(items.filter((p) => p.id !== product.id).slice(0, 4));
       })
       .catch(() => {});
+    if (product.transaction_type === "EXCHANGE") {
+      getSwapSuggestions(product.id, 4)
+        .then(setSwapSuggestions)
+        .catch(() => setSwapSuggestions([]));
+    } else {
+      setSwapSuggestions([]);
+    }
   }, [product]);
 
   const images = product?.image_urls || [];
@@ -628,6 +637,20 @@ export default function ListingDetailPage() {
               ? "Claim"
               : "Make offer"}
           </Button>
+        </div>
+      )}
+
+      {/* Suggested Swap Items (EXCHANGE listings) */}
+      {product.transaction_type === "EXCHANGE" && swapSuggestions.length > 0 && (
+        <div className="space-y-3 pt-4 border-t border-border">
+          <h2 className="text-xs font-semibold text-text uppercase tracking-wider">
+            Suggested campus swaps
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {swapSuggestions.map((p) => (
+              <ProductCard key={p.id} product={p} />
+            ))}
+          </div>
         </div>
       )}
 

@@ -6,6 +6,7 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import {
   api,
+  ChatSafetyWarning,
   getCurrentUserCached,
   invalidateUnreadChatCache,
   User,
@@ -38,6 +39,7 @@ import {
   Mic,
   Trash2,
   Square,
+  AlertTriangle,
 } from "lucide-react";
 
 type Message = {
@@ -47,6 +49,7 @@ type Message = {
   content: string;
   image_url: string | null;
   voice_note?: VoiceNoteMeta | null;
+  safety_warning?: ChatSafetyWarning | null;
   created_at: string;
 };
 
@@ -568,6 +571,20 @@ export default function ChatThreadPage() {
                   )}
                 </div>
               </div>
+              {!isMe && msg.safety_warning && (
+                <div className="mt-1 flex justify-start">
+                  <div
+                    className={`flex max-w-[85%] sm:max-w-[70%] items-start gap-1.5 rounded-sm border px-2.5 py-1.5 text-[11px] leading-snug ${
+                      msg.safety_warning.level === "high"
+                        ? "border-danger/30 bg-danger-subtle text-danger"
+                        : "border-warning/30 bg-warning-subtle text-warning"
+                    }`}
+                  >
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" strokeWidth={1.75} />
+                    <span>{msg.safety_warning.message}</span>
+                  </div>
+                </div>
+              )}
             </div>
           );
         })}
