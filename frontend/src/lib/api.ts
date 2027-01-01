@@ -415,6 +415,39 @@ export async function getSwapSuggestions(productId: number, limit = 4): Promise<
   return api(`/products/${productId}/swap-suggestions?limit=${encodeURIComponent(String(limit))}`);
 }
 
+export type AssistantListing = {
+  id: number;
+  title: string;
+  category: string;
+  condition: string | null;
+  price: number | null;
+  transaction_type: "BUY" | "EXCHANGE" | "RENT" | "DONATE";
+  distance_label?: string | null;
+  url: string;
+};
+
+export type AssistantChatResponse = {
+  reply: string;
+  listings: AssistantListing[];
+  price_range?: PriceRangeSuggestion | null;
+  off_topic: boolean;
+  model_used: string | null;
+  source: "groq_primary" | "gemma" | "gemini_fallback" | "groq_fallback" | "local_fallback" | "prompt_guard" | "guard";
+};
+
+export async function askMarketplaceAssistant(payload: {
+  message: string;
+  history: Array<{ role: "user" | "assistant"; content: string }>;
+  lat?: number;
+  lng?: number;
+  radius_km?: number;
+}): Promise<AssistantChatResponse> {
+  return api("/assistant/chat", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export type Product = {
   id: number;
   seller_id: number;

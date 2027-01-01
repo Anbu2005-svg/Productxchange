@@ -2,7 +2,7 @@
 
 > **Location-Based Peer-to-Peer Student Marketplace**  
 > *Final Year Engineering Project — Anbu*  
-> **Status:** Production-Ready PWA & Enterprise API • **297 Backend Tests across 36 Modules (`295 passed, 2 skipped` without PG)** + **12 Frontend Tests (Security & Mapbox)** • **14 App Routes & Proxy Middleware Compiled** • **0 Frontend Vulnerabilities (`npm audit`) & CI/CD Hardened**
+> **Status:** Production-Ready PWA & Enterprise API • **302 Backend Tests across 37 Modules (`300 passed, 2 skipped` without PG)** + **12 Frontend Tests (Security, Chatbot & Mapbox)** • **14 App Routes & Proxy Middleware Compiled** • **0 Frontend Vulnerabilities (`npm audit`) & CI/CD Hardened**
 
 ---
 
@@ -81,6 +81,19 @@ Local verification covered the production build, Chromium login and cookie-based
 - **Tiered Fair Price Range (`₹`), Condition Checklist & Advisory Safety Flag**: Upgraded [pricing.py](backend/app/ai/pricing.py), [vision.py](backend/app/ai/vision.py), [ai.py](backend/app/routers/ai.py), and [listings/new/page.tsx](frontend/src/app/listings/new/page.tsx) to return `price_min_inr`/`price_max_inr`, sanitized `condition_notes` (max 6, 80 chars), and `safety_flag`/`safety_reason` inside the **same single vision call**. `suggest_price_range()` prefers **`completed_deals` (`>= 5`)** → condition-adjusted **`market_active` (`>= 3`)** → bounded **`ai_estimate`** (rejects `bool`/`NaN`/`Inf`/negatives/`> ₹10,00,000`) with a one-click **Use ₹X** button. Safety flags are strictly advisory (never auto-delete), paired with admin-only read-only `GET /admin/flagged-listings` in [admin.py](backend/app/routers/admin.py).
 - **Natural-Language Smart Search & Local Chat Scam Warnings**: Added `POST /ai/parse-search` (`get_current_user`, `extra="forbid"`, `20/min` rate limit in [main.py](backend/app/main.py)) and the **Smart** button in [page.tsx](frontend/src/app/page.tsx) running a ReDoS-safe local parser first (`0` AI calls) with prompt-injection-isolated allowlisted AI fallback. Added pure local deterministic rules in [safety.py](backend/app/core/safety.py) for chat OTP/PIN phishing, advance-UPI lures, suspicious/shortened/HTTP links, and off-platform requests — zero data leaves the server, zero message logging, warning-only inline banners in [chat.py](backend/app/routers/chat.py) and [chat/[id]/page.tsx](frontend/src/app/chat/%5Bid%5D/page.tsx). Baseline RSS moved by only **`+0.6 MB`** (`92.7 MB → 93.3 MB`).
 
+### Privacy-Safe Website RAG Chatbot Update (Adaptive Qwen / GPT-OSS / Gemma + Prompt Guard 2)
+
+- **Grounded Website-Only Assistant (`POST /assistant/chat`)**: Added [chatbot.py](backend/app/ai/chatbot.py), [assistant.py](backend/app/routers/assistant.py), and floating widget [MarketplaceChatbot.tsx](frontend/src/components/MarketplaceChatbot.tsx) (mounted in [layout.tsx](frontend/src/app/layout.tsx), hidden on `/login`, `/register`, and `/chat/[id]`). Enforces `get_current_user`, `extra="forbid"`, `message <= 500`, `history <= 6`, `10/min` & `50/day` rate limits, `CORP: same-origin` (`/assistant` in `_PRIVATE_CORP_PREFIXES`), plain React text rendering (no `dangerouslySetInnerHTML`), in-memory chat history (no `localStorage`), and `^/listings/\d+$` link validation.
+- **Hard Privacy & Zero-Location-Leak Guarantees**: Uses **zero** external vector DBs and grounds answers purely on static public FAQs (`FAQ_KNOWLEDGE`), sanitized active public listings (respecting mutual blocks), and DB-backed `suggest_price_range()`. Coordinates passed via the optional **Use nearby filter** toggle (OFF by default) stay strictly inside PostgreSQL/PostGIS; `_assert_no_location_leak()` aborts before any outbound HTTP call if forbidden keys (`lat`, `lng`, `latitude`, `longitude`, `pickup_area`, `email`, `phone`, `upi_id`, `password_hash`, `seller_id`, etc.), raw passed-in coordinates, or listing `pickup_area` values appear anywhere in the payload.
+- **3-Layer Prompt-Injection Defense**:
+  1. **Local regex gate (`0ms`, `0` API calls)**: Blocks off-topic prompts and explicit jailbreaks before any network request.
+  2. **Groq `meta-llama/llama-prompt-guard-2-86m` (`5s` timeout, threshold `>= 0.5`)**: Screens only the scrubbed user query for English and multilingual injections; falls back cleanly to the local regex gate on HTTP error, timeout, missing key, or invalid score.
+  3. **System prompt + untrusted JSON isolation**: Treats `question`, `conversation_history`, and `matching_listings` strictly as untrusted data.
+- **Adaptive Reasoning Routing (13-Step Groq + Google AI Studio Chain)**: Uses `_needs_high_reasoning()` (`> 12` words, comparison/analytical/safety/negotiation keywords, `>= 2` specific FAQs excluding `about_platform`, `>= 3` listings, or `>= 2` history turns) to pick the primary Groq model, keeping `vision.py`, OpenRouter, custom URLs, and all Flash-Lite models (`gemini-3.5-flash-lite`, `gemini-flash-lite-latest`, `gemini-3.1-flash-lite*`, `gemini-2.5-flash-lite`, `gemini-helium`) strictly excluded:
+  - **Higher reasoning:** `1.` Groq `qwen/qwen3.8-27b` (`groq_primary`) → `2.` `openai/gpt-oss-120b` → `3.` `openai/gpt-oss-20b`
+  - **Lower reasoning:** `1.` Groq `openai/gpt-oss-120b` (`groq_primary`) → `2.` `openai/gpt-oss-20b` (`groq_primary`) → `3.` `qwen/qwen3.8-27b`
+  - **Shared fallback (steps `4–13`):** `4–5.` Google AI Studio `gemma-4-26b-a4b-it` → `gemma-4-31b-it` (`reasoning_effort="none"`) → `6–7.` `gemini-4-helium` → `gemini-4-hydrogen` → `8–12.` `gemini-3.8-flash` → `gemini-3.7-flash` → `gemini-3.6-flash` → `gemini-3.5-flash` → `gemini-3-flash-preview` → `13.` local grounded FAQ + matching listings fallback (`local_fallback`).
+
 ## Executive Summary & Abstract
 
 **ProductXchange** is an enterprise-grade, decentralized, location-first peer-to-peer student marketplace engineered specifically for college and university ecosystems. Built to empower academic circular economies, it enables verified college students to buy, sell, exchange, rent, and donate campus essentials (academic textbooks, lab coats, dissection kits, scientific calculators, development boards, laptops, dorm accessories, and campus bicycles).
@@ -120,7 +133,7 @@ The platform addresses core student-marketplace vulnerabilities: stranger danger
   - [Step 12: Test Progressive Web App (PWA) & Offline Mode](#step-12-test-progressive-web-app-pwa--offline-mode)
   - [Step 13: Run the Complete Automated Test Suite](#step-13-run-the-complete-automated-test-suite)
 - [4. Quickstart & Local Setup](#quickstart--local-setup)
-- [5. Complete Verification & Test Suite Matrix (290 Tests)](#complete-verification--test-suite-matrix)
+- [5. Complete Verification & Test Suite Matrix (302 Tests)](#complete-verification--test-suite-matrix)
 - [6. Tech Stack & Architecture](#tech-stack--architecture)
 - [7. Project Structure](#project-structure)
 - [8. Author & Academic Acknowledgement](#author--academic-acknowledgement)
@@ -179,6 +192,7 @@ This section chronicles the complete engineering trajectory of ProductXchange ba
 | **44** | *"Resolve all 14 deep security review & deployment hardening findings"* | Enforced media ownership (`prod_<uid>_...`), cross-reference checks, and logged/retried Supabase deletes (`products.py`); required fresh `amr: recovery` JWT + replay protection (`revoked_sessions`) on `/auth/supabase/reset-password`; cleared `password_hash`, listing coordinates, and recipient notification previews on `DELETE /auth/me` (plus SQLite `NULL` geography shim fixes in `database.py`/`conftest.py`); unsubscribed/removed device push subscriptions on logout (`api.ts`, `notifications.py`, `auth.py`); fixed `/register/send-otp` & `/send-link` anti-enumeration ordering, honest `503` on unconfigured SMS OTP, and `/auth/v1/recover` logging; added `VOICE_ENCRYPTION_OLD_KEYS` + `reencrypt_voice_notes()`, `sb_publishable_*` rejection (`config.py`), `seed_demo.py` `is_prod_env` guard, `migrate_to_postgres.py` Alembic `upgrade head` across all 16 tables, `%`-escaped `alembic/env.py`, and Terraform ECS voice-key secrets. Added 5 backend & 1 frontend regression tests. | **290 Backend Tests across 35 Modules (`288 passed, 2 skipped` locally) + 11 Frontend `npm test` (`11/11` Passed)** • **`alembic 0008 (head)`, `ruff`, `tsc`, `npm audit`, & `next build` Clean** |
 | **45** | *"Remove OPENAI_API_KEY & reorder AI vision fallback chain to benchmarked 7-step order"* | Removed `OPENAI_API_KEY` / OpenAI provider fallback from `vision.py`, `config.py`, `backend/.env.example`, `conftest.py`, `test_ai_gemini.py`, and `test_full_security_audit_fixes.py`. Reordered `vision.py` to deduplicate by `(url, model)` and walk strictly: `gemma-4-26b-a4b-it` (`reasoning_effort="none"`, `max_tokens=1024`, `15s` fail-fast) → `gemini-flash-lite-latest` → `gemini-3.5-flash-lite` → `particle-ai/particle-1:free` → `openrouter/free` → `gemma-4-31b-it` (`reasoning_effort="none"`, `max_tokens=1024`) → Groq `qwen/qwen3.8-27b`. Removed hardcoded `503`-only Gemini retry and old `google/gemma-4-*:free` OpenRouter payload injection; added `validate_response` fallthrough on empty/non-JSON `200` responses (e.g., `<thought>` leaks). Updated `test_ai_gemini.py` assertions and verified live across 3 real marketplace photos. | **290 Backend Tests across 35 Modules (`288 passed, 2 skipped` locally)** • **`ruff` All Checks Passed** • **Live `vision.analyze_image()` Verified (`3.94s`)** |
 | **46** | *"Build zero-dep pg_trgm hybrid search, SQL recommendations, swap suggestions, fair price range, NL filters & safety heuristics"* | Implemented `pg_trgm` + FTS + PostGIS hybrid ranking (`search.py`, `products.py`, `escape="\\"` on `ILIKE`, `sort=relevance`), multi-signal SQL recommendations & `GET /products/{id}/swap-suggestions` (`recommendation.py`, `listings/[id]/page.tsx`), tiered `suggest_price_range()` (`completed_deals` → condition-adjusted `market_active` → bounded `ai_estimate`, `pricing.py`), single-call `condition_notes` + advisory `safety_flag`/`safety_reason` (`vision.py`, `ai.py`, `listings/new/page.tsx`) + admin-only `GET /admin/flagged-listings`, `POST /ai/parse-search` local-first NL filter parser + **Smart** button (`page.tsx`, `main.py`), and local zero-egress chat scam/phishing warnings (`safety.py`, `chat.py`, `chat/[id]/page.tsx`). Zero new deps, zero DB migrations, `+0.6 MB` RAM (`93.3 MB` RSS). Added `test_lightweight_ai_and_safety.py` (7 tests) & 1 frontend test (`security.test.cjs`); updated `test_search_indexes_migration.py` AST scan. | **297 Backend Tests across 36 Modules (`295 passed, 2 skipped` locally) + 12 Frontend `npm test` (`12/12` Passed)** • **`ruff`, `tsc`, & `next build` (14 SSR routes) Clean** • **`93.3 MB` RSS** |
+| **47** | *"Add privacy-safe website RAG chatbot with Prompt Guard 2 86M & adaptive Qwen / GPT-OSS / Gemma routing"* | Built grounded location-free RAG endpoint `POST /assistant/chat` (`chatbot.py`, `assistant.py`, `main.py`) and floating widget `MarketplaceChatbot.tsx` (`layout.tsx`, `api.ts`, `security.test.cjs`) with `extra="forbid"`, `10/min` & `50/day` limits, `CORP: same-origin`, in-memory history, and optional PostGIS-only nearby filter (`No GPS sent to AI`). Layered local regex gate + Groq `meta-llama/llama-prompt-guard-2-86m` (`5s` timeout, regex fallback on error) + untrusted JSON prompt isolation + runtime `_assert_no_location_leak()`. Added `_needs_high_reasoning()` adaptive routing (`qwen/qwen3.8-27b` first for complex queries vs `openai/gpt-oss-120b`/`20b` first for simple lookups) flowing through `gemma-4-26b-a4b-it`/`31b-it` (`reasoning_effort="none"`), `gemini-4-helium`/`hydrogen`, non-Flash-Lite Gemini Flash models, and `local_fallback` (strictly excluding OpenRouter, custom URLs, and Flash-Lite models). Added `test_chatbot_rag.py` (5 tests). | **302 Backend Tests across 37 Modules (`300 passed, 2 skipped` locally) + 12 Frontend `npm test` (`12/12` Passed)** • **`ruff`, `tsc`, & `next build` Clean** |
 
 ---
 
@@ -419,13 +433,13 @@ npm run dev
 ---
 
 ### Step 13: Run the Complete Automated Test Suite
-Run all 290 automated unit, integration, and security tests across all 35 backend modules:
+Run all 302 automated unit, integration, and security tests across all 37 backend modules:
 ```powershell
 .\venv\Scripts\python.exe -m pytest backend/tests -v
 ```
 **Expected Output**:
 ```
-288 passed, 2 skipped (PG-only) — across 35 Modules (+ 11 frontend npm test)
+300 passed, 2 skipped (PG-only) — across 37 Modules (+ 12 frontend npm test)
 ```
 
 ---
@@ -478,7 +492,7 @@ npm run dev
 
 ## Complete Verification & Test Suite Matrix
 
-The project is backed by **290 backend tests across 35 test modules** (`288 passed, 2 skipped` locally without a disposable PostgreSQL/PostGIS database) plus **11 frontend tests** (`npm test`: 8 security/UI tests + 3 Mapbox integration tests):
+The project is backed by **302 backend tests across 37 test modules** (`300 passed, 2 skipped` locally without a disposable PostgreSQL/PostGIS database) plus **12 frontend tests** (`npm test`: 9 security/UI/chatbot tests + 3 Mapbox integration tests):
 
 | # | Test Module Name | Tests | Focus Area & Verified Behaviors |
 |:---:|---|:---:|---|
@@ -518,7 +532,8 @@ The project is backed by **290 backend tests across 35 test modules** (`288 pass
 | 34 | `test_full_security_audit_fixes.py` | 18 | Migration `0007` schema/RLS hardening, EXIF/metadata stripping (`media.py`), Supabase `anon`/`sb_publishable_*` vs `service_role` separation, OAuth pre-hijack & full GDPR erasure (`password_hash`, listing coords, recipient notification previews), media ownership & storage delete failure handling, logout push-subscription cleanup, uniform `/register/send-otp` anti-enumeration, fresh `amr: recovery` + single-use replay protection on `/auth/supabase/reset-password`, `/auth/v1/recover` logging, server-verified `seller_upi_id` & handshake PIN lockout, CSRF/`CORP` exact routes, CIDR `TRUSTED_PROXIES`, WS CSWSH/SDP guards, AI hostname & empty-`choices` guards, `pickup_area` edit/freeze, `ge=0` price bounds, non-ASCII PIN `422`, `seed_demo`/`migrate_to_postgres`/Terraform safeguards |
 | 35 | `test_voice_messages.py` | 8 | Audio container magic-byte validation & spoof rejection (HTML/MKV/WAV), private voice upload/playback/Range `206` & `416` with `default-src 'none'; sandbox` CSP, ACL/IDOR/block/`413`/`429` defenses, GDPR export & erasure, migration `0008` RLS/revoke DDL, `AES-256-GCM` ciphertext-at-rest DB checks, unique nonces, AAD binding, tamper rejection, max 2 MB round-trips, plus `VOICE_ENCRYPTION_OLD_KEYS` rotation & `reencrypt_voice_notes()` |
 | 36 | `test_lightweight_ai_and_safety.py` | 7 | Tiered `suggest_price_range()` & AI bound sanitization, hybrid search relevance/LIKE-wildcard escaping/`sort` validation, SQL multi-signal recommendations & `EXCHANGE` swap suggestions with block/privacy checks, local-first NL search parser + prompt-injection-isolated AI fallback, single-call `condition_notes` + advisory `safety_flag`, local chat scam/phishing warnings & admin-only `GET /admin/flagged-listings`, and `pg_trgm` schema identifier validation |
-| | **Total Tests** | **297** | **36 backend modules (`295 passed, 2 PG-only skipped` locally) + 12 frontend `npm test`** |
+| 37 | `test_chatbot_rag.py` | 5 | `/assistant/chat` auth/`extra="forbid"`/`CORP` headers, local regex off-topic & jailbreak refusals (0 AI calls), Groq `meta-llama/llama-prompt-guard-2-86m` multilingual block & 503/timeout/invalid fallback, exact 12-step Qwen-first (high reasoning) & GPT-OSS-first (low reasoning) chains with zero location/PII leaks & excluded Flash-Lite/OpenRouter models, and `_assert_no_location_leak()` |
+| | **Total Tests** | **302** | **37 backend modules (`300 passed, 2 PG-only skipped` locally) + 12 frontend `npm test`** |
 
 ---
 
@@ -551,7 +566,7 @@ ProductXchange Architecture
 │   └── Supabase Storage BaaS (zero AWS S3 dependencies)
 │
 └── Quality & Security Assurance
-    ├── 290 Backend Pytest Tests (35 Modules; 288 pass + 2 PG-only skip locally) + 11 Frontend Tests
+    ├── 302 Backend Pytest Tests (37 Modules; 300 pass + 2 PG-only skip locally) + 12 Frontend Tests
     ├── Chrome DevTools Verified (`CLS: 0.00`, Lighthouse Accessibility/Best Practices/SEO `100`)
     └── Strict Defensive HTTP Security Headers (CSP, HSTS, X-Frame-Options, Permissions-Policy)
 ```
@@ -569,13 +584,13 @@ productxchange/
 ├── backend/
 │   ├── alembic/              # Database migration scripts & configurations
 │   ├── app/
-│   │   ├── ai/               # Vision, description, pricing & hybrid search modules
+│   │   ├── ai/               # Vision, description, pricing, hybrid search & RAG chatbot (chatbot.py)
 │   │   ├── core/             # Security, JWT auth, voice AES-256-GCM crypto, media EXIF stripping, DB config & rate limiting
 │   │   ├── models/           # SQLAlchemy database models (25 high-traffic indexes)
-│   │   ├── routers/          # API route handlers (auth, products, transactions, chat, etc.)
+│   │   ├── routers/          # API route handlers (auth, products, transactions, chat, assistant, etc.)
 │   │   ├── schemas/          # Pydantic v2 schemas and validation logic
 │   │   └── services/         # Transaction negotiation state machine & push notification service
-│   ├── tests/                # 35 automated pytest modules (290 tests)
+│   ├── tests/                # 37 automated pytest modules (302 tests)
 │   ├── requirements.txt      # Pinned production Python dependencies
 │   ├── requirements-dev.txt  # Dev/test dependencies (pytest, ruff, pip-audit)
 │   └── seed_demo.py          # Demo data generator for local testing
@@ -589,7 +604,7 @@ productxchange/
 │   │   └── offline.js        # External CSP-safe script for offline reconnect handling
 │   ├── src/
 │   │   ├── app/              # Next.js 16 App Router pages
-│   │   ├── components/       # UI components (CampusMap, MobileBottomNav, PwaInstallPrompt, BarcodeScannerModal, CameraCaptureModal, UpiPaymentModal, VoiceCallModal)
+│   │   ├── components/       # UI components (CampusMap, MarketplaceChatbot, MobileBottomNav, PwaInstallPrompt, BarcodeScannerModal, CameraCaptureModal, UpiPaymentModal, VoiceCallModal)
 │   │   │   └── ui/           # 9 Shared UI Primitives (Button, Input, Select, Badge, Card, Modal...)
 │   │   ├── proxy.ts          # Login-first routing
 │   │   └── lib/              # Client API helper, Mapbox tiles/geocoding, ISBN lookup, UPI builder & QR matrix generator

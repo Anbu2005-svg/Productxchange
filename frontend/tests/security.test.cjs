@@ -220,6 +220,13 @@ test("Lightweight AI, smart search, swap suggestions, and chat safety tips rende
   const chatSrc = source("src/app/chat/[id]/page.tsx");
   assert.ok(chatSrc.includes("msg.safety_warning"), "chat page must display advisory safety tips");
   assert.ok(!chatSrc.includes("dangerouslySetInnerHTML"));
+
+  const botSrc = source("src/components/MarketplaceChatbot.tsx");
+  assert.ok(botSrc.includes("SAFE_LISTING_URL_RE"), "chatbot must validate internal listing links");
+  assert.ok(botSrc.includes("askMarketplaceAssistant"), "chatbot must use authenticated /assistant/chat helper");
+  assert.ok(botSrc.includes("No GPS sent to AI"), "chatbot must state privacy rule clearly");
+  assert.ok(!botSrc.includes("dangerouslySetInnerHTML"), "chatbot must render plain React text only");
+  assert.ok(!botSrc.includes("localStorage"), "chatbot must keep chat turns in memory only");
 });
 
 test("only public static files are cached and old private caches are purged", async () => {

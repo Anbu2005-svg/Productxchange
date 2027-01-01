@@ -4,6 +4,7 @@ import "./globals.css";
 import Navbar from "@/components/Navbar";
 import MobileBottomNav from "@/components/MobileBottomNav";
 import PwaInstallPrompt from "@/components/PwaInstallPrompt";
+import MarketplaceChatbot from "@/components/MarketplaceChatbot";
 import OfflineBanner from "@/components/OfflineBanner";
 import PushNotificationBanner from "@/components/PushNotificationBanner";
 import ServiceWorkerRegistrar from "@/components/ServiceWorkerRegistrar";
@@ -92,6 +93,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </div>
           </footer>
           <MobileBottomNav />
+          <MarketplaceChatbot />
           <PwaInstallPrompt />
         </ToastProvider>
       </body>
